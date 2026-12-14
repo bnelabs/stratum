@@ -24,6 +24,31 @@ pub fn study() -> StudyDoc {
                 citation: "Bird, P. (2003), G3 (bundled edition)".into(),
             },
             LayerSpec {
+                id: "gibs-truecolor".into(),
+                title: "MODIS Terra truecolor (NASA GIBS)".into(),
+                source: LayerSource::GibsImagery {
+                    west: 8.0,
+                    south: 30.0,
+                    east: 24.0,
+                    north: 44.0,
+                    zoom: 6,
+                    date: "2024-06-01".into(),
+                },
+                citation: "NASA GIBS, MODIS Terra Corrected Reflectance True Color, public WMTS (no API key)".into(),
+            },
+            LayerSpec {
+                id: "terrain-etna".into(),
+                title: "terrain hillshade (Terrarium DEM)".into(),
+                source: LayerSource::Terrarium {
+                    west: 8.0,
+                    south: 30.0,
+                    east: 24.0,
+                    north: 44.0,
+                    zoom: 6,
+                },
+                citation: "Mapzen/AWS elevation-tiles-prod Terrarium DEM (public S3, zoom 6)".into(),
+            },
+            LayerSpec {
                 id: "etna-seismicity".into(),
                 title: "USGS earthquakes M2+ near Etna since 2020".into(),
                 source: LayerSource::Live {
@@ -91,7 +116,22 @@ pub fn study() -> StudyDoc {
                 south: 30.0,
                 east: 24.0,
                 north: 44.0,
-                layers: vec!["etna-seismicity".into(), "volcanoes".into(), "plate-boundaries".into()],
+                layers: vec![
+                    "etna-seismicity".into(),
+                    "volcanoes".into(),
+                    "plate-boundaries".into(),
+                ],
+                backdrop: Some("terrain-etna".into()),
+            },
+            FigureSpec::MapPanel {
+                id: "fig-sat".into(),
+                title: "MODIS truecolor backdrop with live Etna seismicity".into(),
+                west: 8.0,
+                south: 30.0,
+                east: 24.0,
+                north: 44.0,
+                layers: vec!["etna-seismicity".into()],
+                backdrop: Some("gibs-truecolor".into()),
             },
             FigureSpec::LineChart {
                 id: "fig-phases".into(),
@@ -142,6 +182,11 @@ pub fn study() -> StudyDoc {
                 RefEntry {
                     key: "usgs2024".into(),
                     citation: "USGS National Earthquake Information Center (2024): FDSN web service earthquake catalog. https://earthquake.usgs.gov/fdsnws".into(),
+                    doi: None,
+                },
+                RefEntry {
+                    key: "gibs".into(),
+                    citation: "NASA GIBS (2024): MODIS Terra Corrected Reflectance True Color imagery via public WMTS. https://gibs.earthdata.nasa.gov".into(),
                     doi: None,
                 },
                 RefEntry {

@@ -24,6 +24,23 @@ pub struct StudyDoc {
 pub enum LayerSource {
     Bundled { name: String },
     Live { url: String, format: String },
+    /// Terrarium elevation tiles resampled to a hillshaded raster backdrop.
+    Terrarium {
+        west: f64,
+        south: f64,
+        east: f64,
+        north: f64,
+        zoom: u8,
+    },
+    /// NASA GIBS truecolor satellite imagery tiles (public, no API key).
+    GibsImagery {
+        west: f64,
+        south: f64,
+        east: f64,
+        north: f64,
+        zoom: u8,
+        date: String,
+    },
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -87,6 +104,9 @@ pub enum FigureSpec {
         east: f64,
         north: f64,
         layers: Vec<String>,
+        /// optional layer id whose raster is drawn as the backdrop
+        #[serde(default)]
+        backdrop: Option<String>,
     },
 }
 

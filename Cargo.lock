@@ -1886,11 +1886,13 @@ dependencies = [
 name = "stratum-data"
 version = "0.1.0"
 dependencies = [
+ "png 0.17.16",
  "serde",
  "serde_json",
  "sha2",
  "stratum-core",
  "ureq",
+ "zune-jpeg 0.4.21",
 ]
 
 [[package]]

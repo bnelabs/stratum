@@ -6,7 +6,9 @@
 //! - `Live` sources are fetched over HTTPS and cached under a SHA-256 pin,
 //!   so a study replays offline and every layer carries provenance.
 
+pub mod gibs;
 pub mod live;
+pub mod terrain;
 
 use serde::{Deserialize, Serialize};
 
@@ -32,6 +34,10 @@ pub struct LayerData {
     pub sha256: String,
     pub points: Vec<Point>,
     pub polylines: Vec<Polyline>,
+    /// hillshaded raster PNG for Terrarium sources; written to the bundle as
+    /// a side file, so it is skipped in the layer JSON
+    #[serde(default, skip)]
+    pub raster_png: Vec<u8>,
 }
 
 /// Bundled datasets compiled into the binary.
@@ -65,6 +71,7 @@ pub fn bundled_layer(name: &str) -> Result<LayerData, String> {
                 sha256: stratum_core::receipt::sha256_hex(VOLCANOES_TSV.as_bytes()),
                 points,
                 polylines: Vec::new(),
+                raster_png: Vec::new(),
             })
         }
         "plate-boundaries" => {
@@ -104,6 +111,7 @@ pub fn bundled_layer(name: &str) -> Result<LayerData, String> {
                 sha256: stratum_core::receipt::sha256_hex(PLATE_BOUNDARIES.as_bytes()),
                 points: Vec::new(),
                 polylines,
+                raster_png: Vec::new(),
             })
         }
         other => Err(format!("unknown bundled dataset {other}")),
@@ -119,13 +127,58 @@ pub fn load_layer(spec: &stratum_core::types::LayerSpec) -> Result<LayerData, St
             data.layer_id = spec.id.clone();
             Ok(data)
         }
-        LayerSource::Live { url, .. } => {
-            let bytes = live::fetch_cached(url)?;
-            let mut data = live::parse_geojson(&bytes)?;
+        LayerSource::Live { url, format } => {
+            let mut data = if format.starts_with("macrostrat") {
+                live::parse_macrostrat(url)?
+            } else {
+                let bytes = live::fetch_cached(url)?;
+                live::parse_geojson(&bytes)?
+            };
             data.layer_id = spec.id.clone();
             data.title = spec.title.clone();
             data.citation = spec.citation.clone();
             Ok(data)
+        }
+        LayerSource::GibsImagery { west, south, east, north, zoom, date } => {
+            let png = gibs::build(&gibs::GibsRequest {
+                west: *west,
+                south: *south,
+                east: *east,
+                north: *north,
+                zoom: *zoom,
+                date: date.clone(),
+            })?;
+            let sha256 = stratum_core::receipt::sha256_hex(&png);
+            Ok(LayerData {
+                layer_id: spec.id.clone(),
+                title: spec.title.clone(),
+                citation: spec.citation.clone(),
+                sha256,
+                points: Vec::new(),
+                polylines: Vec::new(),
+                raster_png: png,
+            })
+        }
+        LayerSource::Terrarium { west, south, east, north, .. } => {
+            // 96 columns across the bbox: ~15 km spacing at European
+            // latitudes, i.e. 81 batched SRTM queries, cached thereafter.
+            let png = terrain::build(&terrain::TerrainRequest {
+                west: *west,
+                south: *south,
+                east: *east,
+                north: *north,
+                grid: 96,
+            })?;
+            let sha256 = stratum_core::receipt::sha256_hex(&png);
+            Ok(LayerData {
+                layer_id: spec.id.clone(),
+                title: spec.title.clone(),
+                citation: spec.citation.clone(),
+                sha256,
+                points: Vec::new(),
+                polylines: Vec::new(),
+                raster_png: png,
+            })
         }
     }
 }

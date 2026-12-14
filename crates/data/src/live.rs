@@ -90,8 +90,81 @@ pub fn parse_geojson(bytes: &[u8]) -> Result<super::LayerData, String> {
         title: "live layer".into(),
         citation: "live source".into(),
         sha256: stratum_core::receipt::sha256_hex(bytes),
+                points,
+        polylines: Vec::new(),
+        raster_png: Vec::new(),
+    })
+}
+
+/// Macrostrat v2: stratigraphic columns near a point. Only the `units`
+/// endpoint is spatially filtered; the coordinates live on columns, so
+/// units are fetched first and joined by `col_id`.
+pub fn macrostrat_query(lon: f64, lat: f64, radius_km: f64, limit: usize) -> String {
+    format!(
+        "https://macrostrat.org/api/v2/units?lon={lon}&lat={lat}&radius={radius_km}&limit={limit}"
+    )
+}
+
+pub fn parse_macrostrat(url: &str) -> Result<super::LayerData, String> {
+    let bytes = fetch_cached(url)?;
+    let root: Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+    let units = root
+        .get("success")
+        .and_then(|s| s.get("data"))
+        .and_then(Value::as_array)
+        .ok_or("macrostrat: no units array")?;
+    let mut col_ids: Vec<i64> = Vec::new();
+    for u in units {
+        if let Some(cid) = u.get("col_id").and_then(Value::as_i64) {
+            if !col_ids.contains(&cid) {
+                col_ids.push(cid);
+            }
+        }
+        if col_ids.len() >= 60 {
+            break;
+        }
+    }
+    let mut points = Vec::new();
+    for cid in col_ids {
+        let curl = format!("https://macrostrat.org/api/v2/columns?col_id={cid}");
+        let cbytes = fetch_cached(&curl)?;
+        let croot: Value = serde_json::from_slice(&cbytes).map_err(|e| e.to_string())?;
+        let rec = croot
+            .get("success")
+            .and_then(|s| s.get("data"))
+            .and_then(Value::as_array)
+            .and_then(|a| a.first().cloned())
+            .ok_or_else(|| format!("macrostrat: column {cid} not found"))?;
+        let lat: f64 = rec
+            .get("lat")
+            .and_then(Value::as_str)
+            .and_then(|s| s.parse().ok())
+            .ok_or("macrostrat: column without lat")?;
+        let lon: f64 = rec
+            .get("lng")
+            .and_then(Value::as_str)
+            .and_then(|s| s.parse().ok())
+            .ok_or("macrostrat: column without lng")?;
+        let name = rec
+            .get("col_name")
+            .and_then(Value::as_str)
+            .unwrap_or("column")
+            .to_string();
+        points.push(super::Point {
+            lat,
+            lon,
+            label: name,
+            magnitude: None,
+        });
+    }
+    Ok(super::LayerData {
+        layer_id: "live".into(),
+        title: "live layer".into(),
+        citation: "live source".into(),
+        sha256: stratum_core::receipt::sha256_hex(&bytes),
         points,
         polylines: Vec::new(),
+        raster_png: Vec::new(),
     })
 }
 

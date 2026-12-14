@@ -86,7 +86,7 @@ fn run_whole_rock_pt(assay: &WholeRockAssay, path: &PtPath) -> Result<Value, Str
         "bulk_moles": bulk,
         "rows": rows,
         "worst_residual_mol": worst_residual,
-        "note": "v1 thermodynamics is T-only at a reference pressure; pressure dependence enters via slope terms in a later edition. Simplified internal calibration, see docs/CALIBRATION.md",
+        "note": "simplified embedded thermodynamic calibration with T- and P-dependence; ideal-mixing solutions; see docs/CALIBRATION.md",
     }))
 }
 
@@ -99,6 +99,9 @@ pub fn run_study(doc: &StudyDoc, out_dir: &Path) -> Result<Bundle, String> {
 
     let mut receipts: Vec<Receipt> = Vec::new();
     let mut layer_store: serde_json::Map<String, Value> = serde_json::Map::new();
+    let mut raster_store:
+        std::collections::HashMap<String, (Vec<u8>, f64, f64, f64, f64)> =
+            std::collections::HashMap::new();
 
     // 1. resolve and pin every layer
     for spec in &doc.layers {
@@ -122,6 +125,23 @@ pub fn run_study(doc: &StudyDoc, out_dir: &Path) -> Result<Bundle, String> {
             &value,
             "layer resolved and pinned",
         ));
+        if !data.raster_png.is_empty() {
+            let raster_path = layers_dir.join(format!("{}.raster.png", spec.id));
+            std::fs::write(&raster_path, &data.raster_png).map_err(|e| e.to_string())?;
+            let bbox = match &spec.source {
+                stratum_core::types::LayerSource::Terrarium { west, south, east, north, .. }
+                | stratum_core::types::LayerSource::GibsImagery { west, south, east, north, .. } => {
+                    Some((*west, *south, *east, *north))
+                }
+                _ => None,
+            };
+            if let Some((west, south, east, north)) = bbox {
+                raster_store.insert(
+                    spec.id.clone(),
+                    (data.raster_png.clone(), west, south, east, north),
+                );
+            }
+        }
         layer_store.insert(spec.id.clone(), value);
     }
 
@@ -226,6 +246,7 @@ pub fn run_study(doc: &StudyDoc, out_dir: &Path) -> Result<Bundle, String> {
                 east,
                 north,
                 layers,
+                backdrop,
             } => {
                 let mut points = Vec::new();
                 let mut lines = Vec::new();
@@ -272,7 +293,28 @@ pub fn run_study(doc: &StudyDoc, out_dir: &Path) -> Result<Bundle, String> {
                         });
                     }
                 }
-                stratum_viz::charts::map_panel(title, *west, *south, *east, *north, &points, &lines)?
+                let raster = match backdrop {
+                    Some(bid) => raster_store
+                        .get(bid)
+                        .map(|(png, w, s, e, n)| stratum_viz::charts::MapRaster {
+                            png: png.clone(),
+                            west: *w,
+                            south: *s,
+                            east: *e,
+                            north: *n,
+                        }),
+                    None => None,
+                };
+                stratum_viz::charts::map_panel(
+                    title,
+                    *west,
+                    *south,
+                    *east,
+                    *north,
+                    &points,
+                    &lines,
+                    raster.as_ref(),
+                )?
             }
         };
         let path = figures_dir.join(format!("{}.svg", spec.id()));

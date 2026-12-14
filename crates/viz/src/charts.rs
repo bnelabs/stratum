@@ -135,6 +135,39 @@ pub struct MapLines {
     pub polylines: Vec<Vec<(f64, f64)>>,
 }
 
+/// Raster backdrop (hillshaded PNG) stretched over the map extent.
+pub struct MapRaster {
+    pub png: Vec<u8>,
+    pub west: f64,
+    pub south: f64,
+    pub east: f64,
+    pub north: f64,
+}
+
+fn base64(data: &[u8]) -> String {
+    const CH: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity((data.len() + 2) / 3 * 4);
+    for chunk in data.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = *chunk.get(1).unwrap_or(&0) as u32;
+        let b2 = *chunk.get(2).unwrap_or(&0) as u32;
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(CH[((n >> 18) & 63) as usize] as char);
+        out.push(CH[((n >> 12) & 63) as usize] as char);
+        if chunk.len() > 1 {
+            out.push(CH[((n >> 6) & 63) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        if chunk.len() > 2 {
+            out.push(CH[(n & 63) as usize] as char);
+        } else {
+            out.push('=');
+        }
+    }
+    out
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn map_panel(
     title: &str,
@@ -144,6 +177,7 @@ pub fn map_panel(
     north: f64,
     points: &[MapPoints],
     lines: &[MapLines],
+    raster: Option<&MapRaster>,
 ) -> Result<String, String> {
     if !(east > west) || !(north > south) {
         return Err("invalid map extent".into());
@@ -155,6 +189,21 @@ pub fn map_panel(
     let py = |lat: f64| h - (lat - south) / (north - south) * h;
 
     svg.rect(0.0, 0.0, w, h, "#f4f7fb", "#999999");
+    if let Some(r) = raster {
+        // the raster covers its own bbox, not the figure extent
+        let rx = px(r.west);
+        let ry = py(r.north);
+        let rw = px(r.east) - rx;
+        let rh = py(r.south) - ry;
+        svg.push(format!(
+            "<image x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" opacity=\"0.95\" preserveAspectRatio=\"none\" href=\"data:image/png;base64,{}\"/>",
+            crate::fmt(rx),
+            crate::fmt(ry),
+            crate::fmt(rw),
+            crate::fmt(rh),
+            base64(&r.png)
+        ));
+    }
     svg.text(w / 2.0, 26.0, title, 16.0, "#111111", "middle");
 
     // graticule every 5 degrees, labelled
