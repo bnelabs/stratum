@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>stratum viewer</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #0d1116; color: #cdd6e0;
+               font: 13px/1.5 system-ui, sans-serif; }
+  #wrap { display: flex; height: 100%; }
+  #side { width: 240px; padding: 12px; box-sizing: border-box; overflow: auto;
+          border-right: 1px solid #233041; }
+  #side h1 { font-size: 14px; margin: 0 0 10px; }
+  #side label { display: block; margin: 4px 0; cursor: pointer; }
+  #side button { margin-top: 10px; width: 100%; }
+  #map { flex: 1; display: block; cursor: grab; }
+</style>
+</head>
+<body>
+<div id="wrap">
+  <div id="side">
+    <h1 id="title">stratum</h1>
+    <div id="layers"></div>
+    <button onclick="window.__zoomIn()">zoom +</button>
+    <button onclick="window.__zoomOut()">zoom &minus;</button>
+  </div>
+  <canvas id="map"></canvas>
+</div>
+<script type="module">
+import init, { load_bundle, layer_titles, set_visible, pan, zoom, draw, study_title }
+  from "./stratum_web.js";
+
+const canvas = document.getElementById("map");
+
+function fit() {
+  canvas.width = canvas.clientWidth;
+  canvas.height = canvas.clientHeight;
+  draw(canvas);
+}
+
+async function main() {
+  await init();
+  const bundle = await (await fetch("bundle.json")).text();
+  load_bundle(bundle);
+  document.getElementById("title").textContent = study_title();
+
+  const holder = document.getElementById("layers");
+  layer_titles().forEach((name, i) => {
+    const label = document.createElement("label");
+    const cb = document.createElement("input");
+    cb.type = "checkbox";
+    cb.checked = true;
+    cb.onchange = () => { set_visible(i, cb.checked); draw(canvas); };
+    label.appendChild(cb);
+    label.appendChild(document.createTextNode(" " + name));
+    holder.appendChild(label);
+  });
+
+  let dragging = false, lx = 0, ly = 0;
+  canvas.addEventListener("mousedown", (e) => { dragging = true; lx = e.clientX; ly = e.clientY; canvas.style.cursor = "grabbing"; });
+  window.addEventListener("mouseup", () => { dragging = false; canvas.style.cursor = "grab"; });
+  window.addEventListener("mousemove", (e) => {
+    if (!dragging) return;
+    pan(e.clientX - lx, e.clientY - ly);
+    lx = e.clientX; ly = e.clientY;
+    draw(canvas);
+  });
+  canvas.addEventListener("wheel", (e) => {
+    e.preventDefault();
+    zoom(e.deltaY < 0 ? 1.15 : 1 / 1.15);
+    draw(canvas);
+  }, { passive: false });
+
+  window.addEventListener("resize", fit);
+  window.__zoomIn = () => { zoom(1.3); draw(canvas); };
+  window.__zoomOut = () => { zoom(1 / 1.3); draw(canvas); };
+  fit();
+}
+main();
+</script>
+</body>
+</html>

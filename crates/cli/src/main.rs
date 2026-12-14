@@ -5,6 +5,7 @@
 
 mod demo;
 mod mcp;
+mod tools;
 
 use std::path::PathBuf;
 
@@ -18,6 +19,10 @@ usage:
   stratum verify DIR                  re-verify receipts and figure digests
   stratum mcp                         start the local MCP stdio server
   stratum paper DIR --out PAPER.pdf   compile the study bundle to a paper
+  stratum pack DIR --out bundle.json  pack layers+rasters into one json
+  stratum globe DIR --out GLOBE.png [--lon L --lat P --size N --raster ID]
+                                     software-render an orthographic globe
+  stratum serve DIR [--web DIR] [--port P]  serve the wasm viewer
 "
     );
     std::process::exit(2);
@@ -35,6 +40,12 @@ fn run() -> Result<(), String> {
     let mut out = PathBuf::from("out/demo");
     let mut positional: Vec<String> = Vec::new();
     let mut no_paper = false;
+    let mut lon = 15.0f64;
+    let mut lat = 37.0f64;
+    let mut size = 720usize;
+    let mut raster_id: Option<String> = None;
+    let mut port = 8622u16;
+    let mut web_dir: Option<PathBuf> = None;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -46,6 +57,30 @@ fn run() -> Result<(), String> {
                 out = PathBuf::from(&args[i]);
             }
             "--no-paper" => no_paper = true,
+            "--lon" => {
+                i += 1;
+                lon = args.get(i).and_then(|s| s.parse().ok()).unwrap_or(15.0);
+            }
+            "--lat" => {
+                i += 1;
+                lat = args.get(i).and_then(|s| s.parse().ok()).unwrap_or(37.0);
+            }
+            "--size" => {
+                i += 1;
+                size = args.get(i).and_then(|s| s.parse().ok()).unwrap_or(720);
+            }
+            "--raster" => {
+                i += 1;
+                raster_id = args.get(i).cloned();
+            }
+            "--port" => {
+                i += 1;
+                port = args.get(i).and_then(|s| s.parse().ok()).unwrap_or(8622);
+            }
+            "--web" => {
+                i += 1;
+                web_dir = args.get(i).map(PathBuf::from);
+            }
             other => positional.push(other.to_string()),
         }
         i += 1;
@@ -86,6 +121,36 @@ fn run() -> Result<(), String> {
             Ok(stratum_core::receipt::canonical(&value))
         }
         "mcp" => mcp::serve().map(|()| "mcp server exited".to_string()),
+        "pack" => {
+            let dir = positional
+                .get(1)
+                .ok_or_else(|| "pack needs a bundle directory".to_string())?;
+            tools::pack(std::path::Path::new(dir), &out)
+        }
+        "globe" => {
+            let dir = positional
+                .get(1)
+                .ok_or_else(|| "globe needs a bundle directory".to_string())?;
+            tools::globe(
+                std::path::Path::new(dir),
+                &out,
+                lon,
+                lat,
+                size,
+                raster_id.as_deref(),
+            )
+        }
+        "serve" => {
+            let dir = positional
+                .get(1)
+                .ok_or_else(|| "serve needs a bundle directory".to_string())?;
+            let web = web_dir.unwrap_or_else(|| {
+                let mut p = std::env::current_dir().unwrap_or_default();
+                p.push("web");
+                p
+            });
+            tools::serve(std::path::Path::new(dir), &web, port)
+        }
         _ => usage(),
     };
 

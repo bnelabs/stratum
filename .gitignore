@@ -5,3 +5,9 @@
 *.pdf
 !assets/**/*.pdf
 .DS_Store
+
+# generated wasm-bindgen glue (regenerate with `just web`)
+web/stratum_web.js
+web/stratum_web.d.ts
+web/stratum_web_bg.wasm
+web/stratum_web_bg.wasm.d.ts

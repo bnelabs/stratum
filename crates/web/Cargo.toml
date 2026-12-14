@@ -1,0 +1,16 @@
+[package]
+name = "stratum-web"
+description = "WASM interactive map viewer: equirectangular canvas map over the study bundle"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+wasm-bindgen = { workspace = true }
+js-sys = { workspace = true }
+web-sys = { workspace = true }
+serde_json = { workspace = true }
+stratum-view = { workspace = true }

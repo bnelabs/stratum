@@ -5,12 +5,15 @@ members = [
     "crates/data",
     "crates/viz",
     "crates/sim",
+    "crates/view",
     "crates/paper",
     "crates/cli",
+    "crates/web",
+    "crates/gui",
 ]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 license = "Apache-2.0"
 repository = "https://github.com/bnelabs/stratum"
@@ -27,6 +30,19 @@ stratum-data = { path = "crates/data" }
 stratum-viz = { path = "crates/viz" }
 stratum-sim = { path = "crates/sim" }
 stratum-paper = { path = "crates/paper" }
+stratum-view = { path = "crates/view" }
+wasm-bindgen = "0.2"
+js-sys = "0.3"
+
+[workspace.dependencies.web-sys]
+version = "0.3"
+features = [
+    "CanvasRenderingContext2d",
+    "HtmlCanvasElement",
+    "Window",
+    "ImageData",
+    "console",
+]
 
 [profile.release]
 lto = "thin"

@@ -1,0 +1,17 @@
+[package]
+name = "stratum-gui"
+description = "Native egui/winit window over a stratum bundle: layered map and software globe"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "stratum-gui"
+path = "src/main.rs"
+
+[dependencies]
+eframe = "0.31"
+egui = "0.31"
+stratum-view = { workspace = true }
+stratum-core = { workspace = true }
+serde_json = { workspace = true }

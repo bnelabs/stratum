@@ -14,4 +14,5 @@ stratum-core = { workspace = true }
 stratum-data = { workspace = true }
 stratum-sim = { workspace = true }
 stratum-paper = { workspace = true }
+stratum-view = { workspace = true }
 serde_json = { workspace = true }
