@@ -1,0 +1,7 @@
+/target/
+**/target/
+/cache/
+/out/
+*.pdf
+!assets/**/*.pdf
+.DS_Store

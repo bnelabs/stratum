@@ -1,0 +1,158 @@
+//! stratum: the command line and the local MCP harness attachment point.
+//!
+//! Every capability the GUI or an AI agent uses is reachable here, so a
+//! study is always reproducible without the desktop app.
+
+mod demo;
+mod mcp;
+
+use std::path::PathBuf;
+
+fn usage() -> ! {
+    eprintln!(
+        "stratum — multi-layer geoscience workbench
+
+usage:
+  stratum demo [--out DIR]            run the bundled vertical-slice study
+  stratum run STUDY.json --out DIR    execute a study graph
+  stratum verify DIR                  re-verify receipts and figure digests
+  stratum mcp                         start the local MCP stdio server
+  stratum paper DIR --out PAPER.pdf   compile the study bundle to a paper
+"
+    );
+    std::process::exit(2);
+}
+
+fn main() {
+    if let Err(error) = run() {
+        eprintln!("error: {error}");
+        std::process::exit(1);
+    }
+}
+
+fn run() -> Result<(), String> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut out = PathBuf::from("out/demo");
+    let mut positional: Vec<String> = Vec::new();
+    let mut no_paper = false;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--out" => {
+                i += 1;
+                if i >= args.len() {
+                    usage();
+                }
+                out = PathBuf::from(&args[i]);
+            }
+            "--no-paper" => no_paper = true,
+            other => positional.push(other.to_string()),
+        }
+        i += 1;
+    }
+    let command = positional.first().cloned().unwrap_or_else(|| usage());
+
+    let result = match command.as_str() {
+        "demo" => {
+            let doc = demo::study();
+            run_and_maybe_paper(&doc, &out, no_paper)
+        }
+        "run" => {
+            let path = positional
+                .get(1)
+                .ok_or_else(|| "run needs a study file".to_string())?;
+            let doc = stratum_core::types::StudyDoc::load(std::path::Path::new(path))?;
+            run_and_maybe_paper(&doc, &out, no_paper)
+        }
+        "verify" => {
+            let dir = positional
+                .get(1)
+                .ok_or_else(|| "verify needs a bundle directory".to_string())?;
+            verify_bundle(std::path::Path::new(dir))
+        }
+        "paper" => {
+            let dir = positional
+                .get(1)
+                .ok_or_else(|| "paper needs a bundle directory".to_string())?;
+            stratum_paper::compile_from_bundle(std::path::Path::new(dir), &out)
+                .map(|p| format!("wrote {}", p.display()))
+        }
+        "digest" => {
+            let path = positional
+                .get(1)
+                .ok_or_else(|| "digest needs a json file".to_string())?;
+            let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+            let value: serde_json::Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+            Ok(stratum_core::receipt::canonical(&value))
+        }
+        "mcp" => mcp::serve().map(|()| "mcp server exited".to_string()),
+        _ => usage(),
+    };
+
+    let message = result?;
+    println!("{message}");
+    Ok(())
+}
+
+fn run_and_maybe_paper(
+    doc: &stratum_core::types::StudyDoc,
+    out: &std::path::Path,
+    no_paper: bool,
+) -> Result<String, String> {
+    let bundle = stratum_sim::run_study(doc, out)?;
+    let mut message = format!(
+        "study '{}' complete: {} layers, {} analyses, {} figures, {} receipts in {}",
+        doc.title,
+        doc.layers.len(),
+        doc.analyses.len(),
+        bundle.figure_paths.len(),
+        bundle.receipts.len(),
+        bundle.out_dir.display()
+    );
+    if !no_paper {
+        match stratum_paper::compile_from_bundle(out, &out.join("paper.pdf")) {
+            Ok(path) => message.push_str(&format!("\npaper: {}", path.display())),
+            Err(error) => message.push_str(&format!("\npaper skipped: {error}")),
+        }
+    }
+    Ok(message)
+}
+
+fn verify_bundle(dir: &std::path::Path) -> Result<String, String> {
+    let receipts_text = std::fs::read_to_string(dir.join("receipts.json"))
+        .map_err(|e| format!("receipts.json: {e}"))?;
+    let receipts: Vec<stratum_core::receipt::Receipt> =
+        serde_json::from_str(&receipts_text).map_err(|e| e.to_string())?;
+    let results_text = std::fs::read_to_string(dir.join("results.json"))
+        .map_err(|e| format!("results.json: {e}"))?;
+    let results: serde_json::Value = serde_json::from_str(&results_text).map_err(|e| e.to_string())?;
+
+    let mut checked = 0usize;
+    for receipt in &receipts {
+        let payload = if receipt.kind == "analysis" {
+            results.get(&receipt.id).cloned()
+        } else if receipt.kind == "figure" {
+            let name = receipt.id.strip_prefix("figure:").unwrap_or(&receipt.id);
+            let svg = std::fs::read(dir.join("figures").join(format!("{name}.svg")))
+                .map_err(|e| e.to_string())?;
+            Some(serde_json::json!({ "sha256": stratum_core::receipt::sha256_hex(&svg) }))
+        } else {
+            let name = receipt.id.strip_prefix("layer:").unwrap_or(&receipt.id);
+            let layer = std::fs::read(dir.join("layers").join(format!("{name}.json")))
+                .map_err(|e| e.to_string())?;
+            Some(serde_json::from_slice::<serde_json::Value>(&layer).unwrap_or(serde_json::Value::Null))
+        };
+        if let Some(payload) = payload {
+            // inputs cannot be re-derived offline for live layers; verify outputs
+            let expect = stratum_core::receipt::digest(&payload);
+            if expect != receipt.outputs_sha256 {
+                return Err(format!(
+                    "receipt {} outputs digest mismatch: stored {} recomputed {}",
+                    receipt.id, receipt.outputs_sha256, expect
+                ));
+            }
+            checked += 1;
+        }
+    }
+    Ok(format!("verified {checked} of {} receipts", receipts.len()))
+}

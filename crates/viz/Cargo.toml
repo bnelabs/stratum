@@ -1,0 +1,9 @@
+[package]
+name = "stratum-viz"
+description = "Deterministic SVG figures: line charts with error bars and map panels"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+stratum-core = { workspace = true }
