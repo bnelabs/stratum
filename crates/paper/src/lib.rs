@@ -208,6 +208,49 @@ pub fn compile_from_bundle(dir: &Path, out_pdf: &Path) -> Result<PathBuf, String
         study.analyses.len(),
         study.figures.len()
     ));
+    // data-driven melt/solution sentences when the bundle carries derived rows
+    if let Ok(results_text) = std::fs::read_to_string(dir.join("results.json")) {
+        if let Ok(results) = serde_json::from_str::<serde_json::Value>(&results_text) {
+            if let Some(obj) = results.as_object() {
+                for (aid, res) in obj {
+                    let Some(rows) = res.get("rows").and_then(|v| v.as_array()) else {
+                        continue;
+                    };
+                    let melts: Vec<(f64, f64)> = rows
+                        .iter()
+                        .filter_map(|r| {
+                            let t = r.get("t_c").and_then(|v| v.as_f64())?;
+                            let m = r
+                                .get("derived")
+                                .and_then(|d| d.get("melt_wt_pct"))
+                                .and_then(|v| v.as_f64())?
+                                .max(0.0);
+                            Some((t, m))
+                        })
+                        .collect();
+                    if melts.is_empty() || melts.iter().all(|(_, m)| *m <= 1e-9) {
+                        continue;
+                    }
+                    let max = melts.iter().fold((0.0, 0.0), |acc, x| {
+                        if x.1 > acc.1 { *x } else { acc }
+                    });
+                    let onset = melts.iter().find(|(_, m)| *m > 1.0).map(|(t, _)| *t);
+                    let assay = res.get("assay").and_then(|v| v.as_str()).unwrap_or(aid);
+                    typ.push_str(&format!(
+                        "In the {assay} path the model melt fraction rises to {:.1} wt% at {:.0} °C",
+                        max.1, max.0
+                    ));
+                    if let Some(t) = onset {
+                        typ.push_str(&format!("; a 1 wt% melt threshold is crossed near {t:.0} °C"));
+                    }
+                    typ.push_str(
+                        ". The anorthite content of plagioclase evolves along the path \"\
+                         as the solution equilibrates with the bulk (fig. an).\n\n",
+                    );
+                }
+            }
+        }
+    }
 
     typ.push_str("= References\n\n");
     for reference in &study.paper.references {

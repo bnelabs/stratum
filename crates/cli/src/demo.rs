@@ -8,7 +8,7 @@ pub fn study() -> StudyDoc {
     StudyDoc {
         format: STUDY_FORMAT.into(),
         title: "From map to mineral: a coupled seismicity–equilibrium study of Etna and Nevado de Toluca".into(),
-        abstract_text: "This study combines live USGS seismicity, a bundled Holocene volcano catalogue and plate-boundary geometry on a single map panel, and couples them to a whole-rock Gibbs equilibrium path computed from the published Nevado de Toluca XRF assay (Cai et al., 2016). Every number below is traceable to a pinned computation receipt in the study bundle.".into(),
+        abstract_text: "This study combines live USGS seismicity, a bundled Holocene volcano catalogue and plate-boundary geometry on a single map panel, and couples them to two whole-rock Gibbs equilibrium paths: the published Nevado de Toluca XRF assay (Cai et al., 2016) and a hydrous basaltic bulk melted from 800 to 1300 C at 5 kbar with ideal-mixing solid solutions (plagioclase, clinopyroxene, olivine, garnet, melt). Every number below is traceable to a pinned computation receipt in the study bundle.".into(),
         authors: vec!["stratum demonstration harness".into()],
         layers: vec![
             LayerSpec {
@@ -57,6 +57,31 @@ pub fn study() -> StudyDoc {
                 t_max_c: 1000.0,
                 steps: 24,
             },
+        },
+        Analysis::WholeRockPt {
+            id: "basalt-melt".into(),
+            label: "hydrous basalt melting path".into(),
+            assay: WholeRockAssay {
+                name: "hydrous basalt (MORB-like, 2.2 wt% H2O)".into(),
+                oxides_wt_pct: vec![
+                    ("SiO2".to_string(), 50.5),
+                    ("Al2O3".to_string(), 14.5),
+                    ("CaO".to_string(), 11.0),
+                    ("MgO".to_string(), 9.0),
+                    ("FeO".to_string(), 10.0),
+                    ("Na2O".to_string(), 2.6),
+                    ("K2O".to_string(), 0.2),
+                    ("H2O".to_string(), 2.2),
+                ],
+                citation: "synthetic MORB-like bulk with 2.2 wt% H2O; stratum internal calibration".into(),
+            },
+            path: PtPath {
+                p_min_kbar: 5.0,
+                p_max_kbar: 5.0,
+                t_min_c: 800.0,
+                t_max_c: 1300.0,
+                steps: 24,
+            },
         }],
         figures: vec![
             FigureSpec::MapPanel {
@@ -75,14 +100,29 @@ pub fn study() -> StudyDoc {
                 y_label: "moles per 100 g rock".into(),
                 from: "toluca-pt".into(),
                 series: vec![
-                    "phase:anorthite".into(),
-                    "phase:albite".into(),
-                    "phase:diopside".into(),
+                    "phase:plagioclase".into(),
+                    "phase:clinopyroxene".into(),
                     "phase:quartz".into(),
                     "phase:muscovite".into(),
-                    "phase:kyanite".into(),
                     "phase:sanidine".into(),
+                    "phase:kyanite".into(),
                 ],
+            },
+            FigureSpec::LineChart {
+                id: "fig-melt".into(),
+                title: "hydrous basalt at 5 kbar: melt fraction along the path".into(),
+                x_label: "temperature (°C)".into(),
+                y_label: "melt wt% per 100 g".into(),
+                from: "basalt-melt".into(),
+                series: vec!["derived:melt_wt_pct".into()],
+            },
+            FigureSpec::LineChart {
+                id: "fig-an".into(),
+                title: "plagioclase composition (anorthite mol%) along the path".into(),
+                x_label: "temperature (°C)".into(),
+                y_label: "anorthite (mol%)".into(),
+                from: "basalt-melt".into(),
+                series: vec!["derived:an_pct".into()],
             },
         ],
         paper: PaperSpec {
@@ -103,6 +143,11 @@ pub fn study() -> StudyDoc {
                     key: "usgs2024".into(),
                     citation: "USGS National Earthquake Information Center (2024): FDSN web service earthquake catalog. https://earthquake.usgs.gov/fdsnws".into(),
                     doi: None,
+                },
+                RefEntry {
+                    key: "putirka2008".into(),
+                    citation: "Putirka, K. D. (2008): Thermobarometry and geospeedometry in igneous systems. Reviews in Mineralogy & Geochemistry 69(1). doi:10.2138/rmg.2008.69.6".into(),
+                    doi: Some("10.2138/rmg.2008.69.6".into()),
                 },
                 RefEntry {
                     key: "holland2018".into(),

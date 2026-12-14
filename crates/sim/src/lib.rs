@@ -29,6 +29,9 @@ fn run_whole_rock_pt(assay: &WholeRockAssay, path: &PtPath) -> Result<Value, Str
     }
     let bulk = thermo::bulk_from_wt_pct(&assay.oxides_wt_pct)?;
     let matrix = thermo::composition_matrix();
+    let groups = thermo::solution_groups();
+    let pure = thermo::pure_columns();
+    let melt_col = pure.len() + groups.len() - 1;
     let mut rows = Vec::new();
     let mut worst_residual = 0.0f64;
     for i in 0..path.steps {
@@ -44,20 +47,35 @@ fn run_whole_rock_pt(assay: &WholeRockAssay, path: &PtPath) -> Result<Value, Str
         };
         let t_kelvin = t + 273.15;
         let c = thermo::gibbs_at(t_kelvin, p * 1e8);
-        let sol = stratum_core::solver::minimize(&matrix, &bulk, &c)?;
-        let residual = stratum_core::solver::balance_residual(&matrix, &bulk, &sol);
+        let sol =
+            stratum_core::solver::minimize_solutions(&matrix, &bulk, &c, &groups, t_kelvin)?;
+        let residual = stratum_core::solver::balance_residual_solv(&sol, &bulk);
         worst_residual = worst_residual.max(residual);
-        let phases: Vec<Value> = stratum_core::thermo::endmembers()
+        let phases: Vec<Value> = stratum_core::thermo::phase_report(&sol)
+            .iter()
+            .map(|(name, moles)| json!({ "phase": name, "moles": moles }))
+            .collect();
+        // derived quantities for figures: melt mass per 100 g rock (column
+        // composition x its molar mass) and the anorthite fraction of the
+        // plagioclase solution (null when no plagioclase)
+        let melt_comp: f64 = sol.col_comp[melt_col]
             .iter()
             .enumerate()
-            .filter(|(j, _)| sol.amounts[*j] > 1e-12)
-            .map(|(j, em)| json!({ "phase": em.name, "moles": sol.amounts[j] }))
-            .collect();
+            .map(|(i, &v)| v * stratum_core::thermo::MOLAR_MASS[i])
+            .sum();
+        let melt_wt: f64 = sol.amounts[melt_col] * melt_comp;
+        let pl_amt = sol.amounts[pure.len()];
+        let an_pct = if pl_amt > 1e-9 {
+            json!(100.0 * sol.x[0][1])
+        } else {
+            Value::Null
+        };
         rows.push(json!({
             "index": i,
             "p_kbar": p,
             "t_c": t,
             "phases": phases,
+            "derived": { "melt_wt_pct": melt_wt, "an_pct": an_pct },
             "mass_balance_residual_mol": residual,
         }));
     }
@@ -152,6 +170,23 @@ pub fn run_study(doc: &StudyDoc, out_dir: &Path) -> Result<Bundle, String> {
                     .ok_or_else(|| format!("figure {id}: no rows"))?;
                 let mut built = Vec::new();
                 for (si, selector) in series.iter().enumerate() {
+                    if let Some(field) = selector.strip_prefix("derived:") {
+                        let mut points = Vec::new();
+                        for row in rows {
+                            let t = row.get("t_c").and_then(Value::as_f64).unwrap_or(0.0);
+                            // null (e.g. no plagioclase) leaves a gap instead
+                            // of being silently plotted as zero
+                            if let Some(v) = row
+                                .get("derived")
+                                .and_then(|d| d.get(field))
+                                .and_then(Value::as_f64)
+                            {
+                                points.push((t, v));
+                            }
+                        }
+                        built.push(stratum_viz::charts::Series::new(field, si, points));
+                        continue;
+                    }
                     let built_series = match selector.strip_prefix("phase:") {
                         Some(phase) => {
                             let mut points = Vec::new();

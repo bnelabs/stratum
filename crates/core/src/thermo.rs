@@ -56,9 +56,25 @@ impl Endmember {
         oxide_vector(self.atoms)
     }
 
+    /// Grams per mole of this endmember (oxide moles x oxide molar masses).
+    pub fn molar_mass(&self) -> f64 {
+        self.oxide_column()
+            .iter()
+            .enumerate()
+            .map(|(i, &v)| v * MOLAR_MASS[i])
+            .sum()
+    }
+
     /// G(T, P) = hf + slope*T + V*(P - 1e8 Pa), J/mol.
+    ///
+    /// `slope` is in kJ/mol/K (i.e. the endmember entropy S = -slope*1000 in
+    /// J/mol/K, 40-440 for these phases); the factor of 1000 below was
+    /// missing in v1, which made every T-dependence a thousand times too
+    /// small and froze the assemblages.
     pub fn gibbs_j_mol(&self, t_kelvin: f64, p_pascal: f64) -> f64 {
-        self.hf_kj * 1000.0 + self.slope * t_kelvin + self.volume_cm3 * 1e-6 * (p_pascal - 1e8)
+        self.hf_kj * 1000.0
+            + self.slope * 1000.0 * t_kelvin
+            + self.volume_cm3 * 1e-6 * (p_pascal - 1e8)
     }
 }
 
@@ -100,7 +116,7 @@ pub fn endmembers() -> Vec<Endmember> {
         em!("quartz", "SiO2", atoms("q", &[("Si", 1.0), ("O", 2.0)]), -910.74, -0.042, 22.69),
         em!("kyanite", "Al2SiO5", atoms("ky", &[("Al", 2.0), ("Si", 1.0), ("O", 5.0)]), -2446.4, -0.09, 45.27),
         em!("albite", "NaAlSi3O8", atoms("ab", &[("Na", 1.0), ("Al", 1.0), ("Si", 3.0), ("O", 8.0)]), -3711.4, -0.30, 100.20),
-        em!("anorthite", "CaAl2Si2O8", atoms("an", &[("Ca", 1.0), ("Al", 2.0), ("Si", 2.0), ("O", 8.0)]), -4238.0, -0.35, 100.79),
+        em!("anorthite", "CaAl2Si2O8", atoms("an", &[("Ca", 1.0), ("Al", 2.0), ("Si", 2.0), ("O", 8.0)]), -4220.0, -0.35, 100.79),
         // muscovite slope deliberately shallow so that the dehydration
         // reaction mu -> ky + fluid (+ silicate) flips inside 500-1000 C:
         // products carry more entropy, so mu loses stability with T.
@@ -109,7 +125,7 @@ pub fn endmembers() -> Vec<Endmember> {
         // too small to flip the controlling reaction inside that window);
         // the demo paper states this openly. Real HP2018-style calibration
         // with full solid-solution is the v2 milestone.
-        em!("muscovite", "KAl3Si3O12H2", atoms("mu", &[("K", 1.0), ("Al", 3.0), ("Si", 3.0), ("O", 12.0), ("H", 2.0)]), -7950.0, -0.28, 140.86),
+        em!("muscovite", "KAl3Si3O12H2", atoms("mu", &[("K", 1.0), ("Al", 3.0), ("Si", 3.0), ("O", 12.0), ("H", 2.0)]), -5701.5, -0.28, 140.86),
         // K-feldspar: the K sink that lets muscovite dehydrate/break down;
         // without it K is trapped in mu and no reaction can consume it.
         em!("sanidine", "KAlSi3O8", atoms("san", &[("K", 1.0), ("Al", 1.0), ("Si", 3.0), ("O", 8.0)]), -3745.0, -0.23, 108.70),
@@ -122,7 +138,79 @@ pub fn endmembers() -> Vec<Endmember> {
         // Pure water in excess: closes the K–H rank deficiency that a closed
         // K–H–O system otherwise carries (muscovite fixes K:H = 1:2).
         em!("water", "H2O", atoms("w", &[("H", 2.0)]), -237.15, -0.188, 25.0),
+        // --- simplified anhydrous silicate-liquid components (v2) ---
+        // Calibrated so that feldspar-rich melt becomes competitive near
+        // ~1000 C and pyroxene/olivine melt only at higher T (dry-ish
+        // solidus behaviour); see docs/CALIBRATION.md.
+        em!("melt-albite", "NaAlSi3O8 (liq)", atoms("mab", &[("Na", 1.0), ("Al", 1.0), ("Si", 3.0), ("O", 8.0)]), -3611.4, -0.38, 107.0),
+        em!("melt-anorthite", "CaAl2Si2O8 (liq)", atoms("man", &[("Ca", 1.0), ("Al", 2.0), ("Si", 2.0), ("O", 8.0)]), -4128.0, -0.43, 105.0),
+        em!("melt-diopside", "CaMgSi2O6 (liq)", atoms("mdi", &[("Ca", 1.0), ("Mg", 1.0), ("Si", 2.0), ("O", 6.0)]), -2801.0, -0.39, 70.0),
+        em!("melt-forsterite", "Mg2SiO4 (liq)", atoms("mfo", &[("Mg", 2.0), ("Si", 1.0), ("O", 4.0)]), -1903.0, -0.28, 46.0),
     ]
+}
+
+/// Names of the solution phases (one per entry of [`solution_groups`]).
+pub fn solution_group_names() -> Vec<&'static str> {
+    vec![
+        "plagioclase",
+        "clinopyroxene",
+        "olivine",
+        "garnet",
+        "melt",
+    ]
+}
+
+/// Endmember indices per solution phase, in [`solution_group_names`] order.
+pub fn solution_groups() -> Vec<Vec<usize>> {
+    let ems = endmembers();
+    let idx = |name: &str| ems.iter().position(|e| e.name == name).unwrap();
+    vec![
+        vec![idx("albite"), idx("anorthite")],
+        vec![idx("diopside"), idx("hedenbergite")],
+        vec![idx("forsterite"), idx("fayalite")],
+        vec![idx("pyrope"), idx("almandine")],
+        vec![
+            idx("melt-albite"),
+            idx("melt-anorthite"),
+            idx("melt-diopside"),
+            idx("melt-forsterite"),
+        ],
+    ]
+}
+
+/// Column layout of a [`crate::solver::SolvSolution`]: pure endmembers
+/// (those in no group) first, then one column per group.
+pub fn pure_columns() -> Vec<usize> {
+    let ems = endmembers();
+    let groups = solution_groups();
+    let mut in_group = vec![false; ems.len()];
+    for g in &groups {
+        for &j in g {
+            in_group[j] = true;
+        }
+    }
+    (0..ems.len()).filter(|j| !in_group[*j]).collect()
+}
+
+/// Report phases: solution phases by group name with total amounts, pure
+/// endmembers by name. Used for figures and the paper.
+pub fn phase_report(sol: &crate::solver::SolvSolution) -> Vec<(String, f64)> {
+    let names = solution_group_names();
+    let ems = endmembers();
+    let pure = pure_columns();
+    let mut out: Vec<(String, f64)> = Vec::new();
+    for (pi, &j) in pure.iter().enumerate() {
+        if sol.amounts[pi] > 1e-9 {
+            out.push((ems[j].name.to_string(), sol.amounts[pi]));
+        }
+    }
+    for (k, name) in names.iter().enumerate() {
+        let amt = sol.amounts[pure.len() + k];
+        if amt > 1e-9 {
+            out.push((name.to_string(), amt));
+        }
+    }
+    out
 }
 
 /// Composition matrix `a[comp][end]` for the embedded system.
@@ -171,17 +259,12 @@ pub fn equilibrium(
     bulk: &[f64],
     t_kelvin: f64,
     p_pascal: f64,
-) -> Result<(Solution, Vec<(String, f64)>), String> {
+) -> Result<(crate::solver::SolvSolution, Vec<(String, f64)>), String> {
     let matrix = composition_matrix();
     let c = gibbs_at(t_kelvin, p_pascal);
-    let sol = crate::solver::minimize(&matrix, bulk, &c)?;
-    let ems = endmembers();
-    let phases: Vec<(String, f64)> = ems
-        .iter()
-        .enumerate()
-        .filter(|(j, _)| sol.amounts[*j] > 1e-12)
-        .map(|(j, em)| (em.name.to_string(), sol.amounts[j]))
-        .collect();
+    let groups = solution_groups();
+    let sol = crate::solver::minimize_solutions(&matrix, bulk, &c, &groups, t_kelvin)?;
+    let phases = phase_report(&sol);
     Ok((sol, phases))
 }
 
@@ -219,12 +302,12 @@ mod tests {
         ])
         .unwrap();
         let (sol, phases) = equilibrium(&bulk, 973.15, 5e8).unwrap();
-        let residual = crate::solver::balance_residual(&composition_matrix(), &bulk, &sol);
+        let residual = crate::solver::balance_residual_solv(&sol, &bulk);
         assert!(residual < 1e-6, "mass balance residual {residual}");
         assert!(!phases.is_empty(), "empty assemblage at 700 C");
         let names: Vec<&str> = phases.iter().map(|(n, _)| n.as_str()).collect();
         assert!(
-            names.iter().any(|n| *n == "albite" || *n == "anorthite"),
+            names.iter().any(|n| *n == "plagioclase"),
             "no plagioclase in {names:?}"
         );
     }
