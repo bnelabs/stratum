@@ -30,9 +30,14 @@ fn run_whole_rock_pt(assay: &WholeRockAssay, path: &PtPath) -> Result<Value, Str
     let bulk = thermo::bulk_from_wt_pct(&assay.oxides_wt_pct)?;
     let matrix = thermo::composition_matrix();
     let groups = thermo::solution_groups();
-    let pure = thermo::pure_columns();
+    let models = thermo::solution_models();
     let mut rows = Vec::new();
     let mut worst_residual = 0.0f64;
+    // Continuation: seed each P-T point from the previous point's converged
+    // internal fractions so the plotted path tracks a single basin (gradual
+    // zoning) instead of hopping between the multi-stable fixed points of an
+    // independently solved point. The first point is solved globally.
+    let mut prev_x: Option<Vec<Vec<f64>>> = None;
     for i in 0..path.steps {
         let t = if path.steps == 1 {
             path.t_min_c
@@ -46,8 +51,17 @@ fn run_whole_rock_pt(assay: &WholeRockAssay, path: &PtPath) -> Result<Value, Str
         };
         let t_kelvin = t + 273.15;
         let c = thermo::gibbs_at(t_kelvin, p * 1e8);
-        let sol =
-            stratum_core::solver::minimize_solutions(&matrix, &bulk, &c, &groups, &stratum_core::thermo::solution_interactions(), t_kelvin)?;
+        let sol = stratum_core::solver::minimize_solutions(
+            &matrix,
+            &bulk,
+            &c,
+            &groups,
+            &models,
+            t_kelvin,
+            p * 1e8,
+            prev_x.as_deref(),
+        )?;
+        prev_x = Some(sol.x.clone());
         let residual = stratum_core::solver::balance_residual_solv(&sol, &bulk);
         worst_residual = worst_residual.max(residual);
         let phases: Vec<Value> = stratum_core::thermo::phase_report(&sol)
@@ -56,7 +70,9 @@ fn run_whole_rock_pt(assay: &WholeRockAssay, path: &PtPath) -> Result<Value, Str
             .collect();
         // derived quantities for figures: melt mass per 100 g rock (column
         // composition x its molar mass) and the anorthite fraction of the
-        // plagioclase solution (null when no plagioclase)
+        // plagioclase solution (null when no plagioclase). Column generation
+        // may append extra columns for the same group, so sum over col_group
+        // rather than indexing the first column of the group.
         let melt_idx = (groups.len() - 1) as i64;
         let mut melt_wt = 0.0f64;
         for (ci, &g) in sol.col_group.iter().enumerate() {
@@ -69,7 +85,14 @@ fn run_whole_rock_pt(assay: &WholeRockAssay, path: &PtPath) -> Result<Value, Str
                 melt_wt += sol.amounts[ci] * mm;
             }
         }
-        let pl_amt = sol.amounts[pure.len()];
+        let fsp_idx = 0i64;
+        let pl_amt: f64 = sol
+            .col_group
+            .iter()
+            .zip(sol.amounts.iter())
+            .filter(|(g, _)| **g == fsp_idx)
+            .map(|(_, &v)| v)
+            .sum();
         let an_pct = if pl_amt > 1e-9 {
             json!(100.0 * sol.x[0][1])
         } else {
@@ -91,7 +114,7 @@ fn run_whole_rock_pt(assay: &WholeRockAssay, path: &PtPath) -> Result<Value, Str
         "bulk_moles": bulk,
         "rows": rows,
         "worst_residual_mol": worst_residual,
-        "note": "simplified embedded thermodynamic calibration with T- and P-dependence; ideal-mixing solutions; see docs/CALIBRATION.md",
+        "note": "simplified embedded thermodynamic calibration with T- and P-dependence; asymmetric (van-Laar) solution models with site-based ideal mixing; see docs/CALIBRATION.md",
     }))
 }
 

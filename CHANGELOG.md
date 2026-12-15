@@ -1,5 +1,50 @@
 # Changelog
 
+## Unreleased — T2: asymmetric and ternary activity models
+
+Thermodynamics core: the reference ig51 asymmetry and a real silicate-liquid
+activity model replace the symmetric-binary-W / ideal-melt v0.3 placeholders.
+
+- **Asymmetric (van-Laar / Redlich-Kister) solution models.** All six solution
+groups now carry the full asymmetric model of the THERMOCALC igG25 release,
+  ported 1:1 from burnman `ig51G25` into
+  `stratum-core::thermo::solution_models`: the non-ideal part is the
+  HP2003 asymmetric regular-solution q-W-q form with the
+  `2 w_ij/(alpha_j+alpha_k)` Redlich-Kister transform and temperature/pressure
+  dependent `wE - T wS + P wV` interactions; the ideal part is the site-based
+  (Temkin) model with burnman's regularised logarithm. Feldspar (`fsp_H22`),
+  clinopyroxene (`cpx_W24`), olivine (`ol_H18`), garnet (`g_W24`, grossular
+  alpha 2.5), biotite (`bi_G25`) and the melt (`liq_G25w`) are ported on the
+  same endmember subsets stratum carries. A fidelity test checks the
+  site-ideal G, van-Laar excess G and q-W-q partials against burnman 3.1.0
+  reference values: worst discrepancy **4.8e-7 J/mol**.
+- **Real melt activity model.** The ideal-melt assumption is replaced by the
+  burnman `liq_G25w` model (Green et al. 2025, after Holland et al. 2018)
+  restricted to the 8-oxide basis. Its nine endmembers are composite liquids
+  (`q4L = 4 qL + dE - T dS + dV (P-P0)` and friends, burnman `CombinedMineral`
+  semantics) built on eight liquid bases; composite Gibbs energies reproduce
+  burnman to <1 J/mol. The Fe3+/Cr/Ti endmembers (`hmL`, `ekL`, `tiL`) return
+  with T3.
+- **Solver refactor.** `minimize_solutions` evaluates the column Gibbs and the
+  internal chemical potentials from the asymmetric form; the van-Laar q-W-q
+  partials are the exact ambient gradient of the excess, and the site-ideal
+  gradient is finite-differenced, so the inner fixed point is an exact
+  stationary point of the column Gibbs. Column generation finds the
+  optimally-mixed locked-out column by the same damped fixed point (no closed
+  form with the asymmetric model).
+- **Continuation and crutch detection.** P-T paths seed each point from the
+  previous point's converged internal fractions, so the demo plagioclase
+  zoning is gradual instead of hopping between multi-stable fixed points (the
+  v0.3 step at the solidus is gone). Cone-deficiency crutch columns trigger an
+  exact full endmember LP that seeds a recovery start.
+- **Validation anchors** (`crates/core/tests/validation.rs`): new
+  activity-model fidelity, garnet–biotite Fe-Mg exchange Kd (monotonic
+  decrease 9.6→5.2 over 600–800 °C), gradual-plagioclase-zoning and
+  melt-composition-trend anchors; the hydrous basalt solidus anchor is
+  re-anchored to the faithful model's two-stage (H2O-fluxed then
+  post-exhaustion) melting. Old Al2SiO5 / ab–jd+q / Gibbs-sanity anchors hold
+  unchanged. docs/CALIBRATION.md rewritten for v0.4.
+
 ## Unreleased — T1: raster reader completeness
 
 - **Floating-point predictor (tag 317=3).** The COG reader now undoes the

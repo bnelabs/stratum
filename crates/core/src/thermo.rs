@@ -1,6 +1,8 @@
-//! Embedded thermodynamic reference set: THERMOCALC endmember dataset 6.36.
+//! Embedded thermodynamic reference set: THERMOCALC endmember dataset 6.36
+//! plus the asymmetric (van-Laar / Redlich-Kister) solution models of the
+//! THERMOCALC igG25 release.
 //!
-//! The values come from `assets/tc_ds636_subset.tsv`, a curated 34-endmember
+//! The endmember table comes from `assets/tc_ds636_subset.tsv`, a curated
 //! subset of dataset 6.36 (Holland & Powell lineage, H18-corrected; see
 //! docs/CALIBRATION.md). Gibbs energies follow the Holland & Powell (2011)
 //! equations of state exactly as distributed in THERMOCALC:
@@ -14,6 +16,16 @@
 //! The pure fluid phase (`water`) is PS1994 enthalpy/entropy with an ideal
 //! gas pressure term (V = RT/P), documented as an approximation in
 //! docs/CALIBRATION.md.
+//!
+//! The melt is no longer a set of ideal stoichiometric sinks: it is the
+//! burnman `liq_G25w` activity model (Green et al. 2025, after Holland et
+//! al. 2018), restricted to the 8-oxide component basis. Its endmembers are
+//! composite liquids (`q4L = 4 qL + dE - T dS + dV (P - P0)` and friends,
+//! burnman `CombinedMineral` / MechanicalSolution semantics) built on eight
+//! liquid bases carried as internal, non-column endmembers. Every solution
+//! group carries the full asymmetric model: site-based (Temkin) ideal
+//! mixing plus van-Laar excess with temperature- and pressure-dependent
+//! interaction parameters ([`SolutionModel`], [`solution_models`]).
 
 use std::sync::OnceLock;
 
@@ -55,16 +67,16 @@ fn display(code: &str) -> &'static str {
         "di" => "diopside",
         "hed" => "hedenbergite",
         "jd" => "jadeite",
-        "qL" => "melt-quartz",
-        "h2oL" => "melt-H2O",
-        "foL" => "melt-forsterite",
-        "woL" => "melt-wollastonite",
-        "enL" => "melt-enstatite",
-        "diL" => "melt-diopside",
-        "silL" => "melt-silica",
-        "anL" => "melt-anorthite",
-        "kspL" => "melt-K-feldspar",
-        "abL" => "melt-albite",
+        // liq_G25w composite melt endmembers (T2)
+        "q4L" => "melt-quartz",
+        "slL" => "melt-silica",
+        "wo1L" => "melt-wollastonite",
+        "fo2L" => "melt-forsterite",
+        "fa2L" => "melt-fayalite",
+        "jdL" => "melt-jadeite",
+        "kjL" => "melt-K-feldspar",
+        "ctL" => "melt-Ca-tschermaks",
+        "h2o1L" => "melt-H2O",
         "w" => "water",
         other => panic!("undisplayed endmember code {other}"),
     }
@@ -78,6 +90,12 @@ pub struct Endmember {
     fluid: bool,
     /// true for liquid endmembers (HP_TMTL equation of state)
     liquid: bool,
+    /// Composite (burnman `CombinedMineral` / MechanicalSolution) endmember:
+    /// a linear combination of liquid bases (indices into `Dataset::bases`)
+    /// plus constant adjustments, with
+    /// `G = sum_i n_i G_i(T,P) + dE - T dS + dV (P - P0)` in J/mol, J/mol/K
+    /// and m3/mol. `None` for ordinary (single-basis) endmembers.
+    composite: Option<(Vec<(usize, f64)>, f64, f64, f64)>,
     oxide_col: [f64; 8],
     h0: f64,
     s0: f64,
@@ -104,6 +122,16 @@ impl Endmember {
 
     /// Gibbs energy in J/mol at T (K), P (Pa).
     pub fn gibbs_j_mol(&self, t_kelvin: f64, p_pascal: f64) -> f64 {
+        if let Some((parts, de, ds, dv)) = &self.composite {
+            // MechanicalSolution semantics: the composite Gibbs is the
+            // linear combination of the base endmember Gibbs energies plus
+            // the constant energy/entropy/volume adjustments.
+            let mut g = de - t_kelvin * ds + dv * (p_pascal - P0);
+            for &(bi, n) in parts {
+                g += n * dataset().bases[bi].gibbs_j_mol(t_kelvin, p_pascal);
+            }
+            return g;
+        }
         let h = self.h0 + int_cp(&self.cp, T0, t_kelvin);
         let s = self.s0 + int_cp_over_t(&self.cp, T0, t_kelvin);
         let g_thermal = h - t_kelvin * s;
@@ -189,11 +217,69 @@ fn int_cp_over_t(cp: &[f64; 4], t0: f64, t: f64) -> f64 {
 
 struct Dataset {
     endmembers: Vec<Endmember>,
+    /// Internal liquid bases: the components of the composite melt
+    /// endmembers. Not columns of the minimisation, not reported phases.
+    bases: Vec<Endmember>,
 }
 
 fn oxide_index(name: &str) -> Option<usize> {
     OXIDES.iter().position(|o| *o == name)
 }
+
+/// Liquid endmember bases of the liq_G25w melt model (THERMOCALC ds6.36
+/// HP_TMTL parameters as distributed in burnman `HPx_ds636.py`). These are
+/// the building blocks of the composite melt endmembers, not phases.
+struct LiquidBase {
+    code: &'static str,
+    h0: f64,
+    s0: f64,
+    v0: f64,
+    cp: [f64; 4],
+    n_atoms: f64,
+    molar_mass_kg: f64,
+    a0: f64,
+    k0: f64,
+    kprime: f64,
+    kdprime: f64,
+    dkdt: f64,
+    oxide_col: [f64; 8],
+}
+
+const LIQUID_BASES: &[LiquidBase] = &[
+    LiquidBase { code: "qL", h0: -921102.0, s0: 16.4, v0: 2.73e-5, cp: [82.5, 0.0, 0.0, 0.0], n_atoms: 3.0, molar_mass_kg: 0.0600843, a0: 0.0, k0: 2.2e10, kprime: 9.46, kdprime: -4.3e-10, dkdt: -3.5e6, oxide_col: [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0] },
+    LiquidBase { code: "h2oL", h0: -281655.0, s0: 66.6, v0: 1.3355e-5, cp: [65.0, 0.0, 0.0, 0.0], n_atoms: 3.0, molar_mass_kg: 0.01801528, a0: 6.26e-4, k0: 4.228e9, kprime: 4.0, kdprime: -9.46073793755913e-10, dkdt: -1.06e6, oxide_col: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0] },
+    LiquidBase { code: "foL", h0: -2237206.0, s0: -62.0, v0: 4.312e-5, cp: [269.4, 0.0, 0.0, 0.0], n_atoms: 7.0, molar_mass_kg: 0.1406931, a0: 9.2e-5, k0: 3.62e10, kprime: 10.06, kdprime: -2.7790055248618786e-10, dkdt: -4.4e6, oxide_col: [1.0, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0, 0.0] },
+    LiquidBase { code: "faL", h0: -1462697.0, s0: 96.0, v0: 4.677e-5, cp: [243.7, 0.0, 0.0, 0.0], n_atoms: 7.0, molar_mass_kg: 0.2037731, a0: 1.071e-4, k0: 2.9e10, kprime: 10.42, kdprime: -3.593103448275862e-10, dkdt: -5.5e6, oxide_col: [1.0, 0.0, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0] },
+    LiquidBase { code: "woL", h0: -1642633.0, s0: 22.5, v0: 3.985e-5, cp: [167.4, 0.0, 0.0, 0.0], n_atoms: 5.0, molar_mass_kg: 0.1161617, a0: 6.69e-5, k0: 3.25e10, kprime: 9.38, kdprime: -2.8861538461538464e-10, dkdt: -2.0e6, oxide_col: [1.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0] },
+    LiquidBase { code: "silL", h0: -2593972.0, s0: 10.0, v0: 6.051e-5, cp: [253.0, 0.0, 0.0, 0.0], n_atoms: 8.0, molar_mass_kg: 0.1620455, a0: 4.08e-5, k0: 2.2e10, kprime: 6.36, kdprime: -2.890909090909091e-10, dkdt: -2.9e6, oxide_col: [1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0] },
+    LiquidBase { code: "kspL", h0: -3985140.0, s0: 129.2, v0: 1.1431e-4, cp: [368.0, 0.0, 0.0, 0.0], n_atoms: 13.0, molar_mass_kg: 0.2783315, a0: 4.93e-5, k0: 1.73e10, kprime: 6.84, kdprime: -3.953757225433526e-10, dkdt: -9.0e5, oxide_col: [3.0, 0.5, 0.0, 0.0, 0.0, 0.0, 0.5, 0.0] },
+    LiquidBase { code: "abL", h0: -3925460.0, s0: 149.9, v0: 1.0858e-4, cp: [358.0, 0.0, 0.0, 0.0], n_atoms: 13.0, molar_mass_kg: 0.262223, a0: 3.37e-5, k0: 1.76e10, kprime: 14.35, kdprime: -8.153409090909091e-10, dkdt: -2.6e6, oxide_col: [3.0, 0.5, 0.0, 0.0, 0.0, 0.5, 0.0, 0.0] },
+];
+
+/// liq_G25w composite melt endmembers restricted to the 8-oxide basis
+/// (burnman ig51G25 `CombinedMineral` definitions; the Fe3+/Cr/Ti-bearing
+/// hmL, ekL and tiL endmembers return with the T3 component expansion).
+/// `parts` are (base code, stoichiometric coefficient); adjustments are
+/// [dE, dS, dV] in J/mol, J/mol/K, m3/mol.
+struct CompositeDef {
+    code: &'static str,
+    parts: &'static [(&'static str, f64)],
+    de: f64,
+    ds: f64,
+    dv: f64,
+}
+
+const LIQ_G25W: &[CompositeDef] = &[
+    CompositeDef { code: "q4L", parts: &[("qL", 4.0)], de: 1570.0, ds: -0.0, dv: -3.1e-7 },
+    CompositeDef { code: "slL", parts: &[("silL", 1.0)], de: 7070.0, ds: -0.0, dv: -3.34e-6 },
+    CompositeDef { code: "wo1L", parts: &[("woL", 1.0)], de: 650.0, ds: -0.0, dv: -1.3e-6 },
+    CompositeDef { code: "fo2L", parts: &[("foL", 2.0)], de: 7740.0, ds: -0.0, dv: -1.56e-6 },
+    CompositeDef { code: "fa2L", parts: &[("faL", 2.0)], de: 13850.0, ds: -0.0, dv: -5.4e-7 },
+    CompositeDef { code: "jdL", parts: &[("abL", 1.0), ("qL", -1.0)], de: 11310.0, ds: -0.0, dv: -9.2e-7 },
+    CompositeDef { code: "kjL", parts: &[("kspL", 1.0), ("qL", -1.0)], de: 11690.0, ds: -0.0, dv: -2.02e-6 },
+    CompositeDef { code: "ctL", parts: &[("woL", 1.0), ("silL", 1.0), ("qL", -1.0)], de: -106160.0, ds: -55.0, dv: 5.2e-7 },
+    CompositeDef { code: "h2o1L", parts: &[("h2oL", 1.0)], de: 3590.0, ds: 4.1, dv: 6.5e-9 },
+];
 
 fn parse_dataset() -> Dataset {
     let text = include_str!("../../../assets/tc_ds636_subset.tsv");
@@ -222,6 +308,7 @@ fn parse_dataset() -> Dataset {
             code: Box::leak(code.to_string().into_boxed_str()),
             fluid: code == "w",
             liquid: code.len() > 1 && code.ends_with('L'),
+            composite: None,
             oxide_col,
             h0: f[1].parse().unwrap(),
             s0: f[2].parse().unwrap(),
@@ -241,7 +328,85 @@ fn parse_dataset() -> Dataset {
             dkdt: f[14].parse().unwrap(),
         });
     }
-    Dataset { endmembers }
+
+    // internal liquid bases (components of the composite melt endmembers)
+    let mut bases = Vec::new();
+    for lb in LIQUID_BASES {
+        bases.push(Endmember {
+            name: Box::leak(lb.code.to_string().into_boxed_str()),
+            code: Box::leak(lb.code.to_string().into_boxed_str()),
+            fluid: false,
+            liquid: true,
+            composite: None,
+            oxide_col: lb.oxide_col,
+            h0: lb.h0,
+            s0: lb.s0,
+            v0: lb.v0,
+            cp: lb.cp,
+            n_atoms: lb.n_atoms,
+            molar_mass_kg: lb.molar_mass_kg,
+            a0: lb.a0,
+            k0: lb.k0,
+            kprime: lb.kprime,
+            kdprime: lb.kdprime,
+            dkdt: lb.dkdt,
+        });
+    }
+    let base_index = |code: &str| {
+        bases
+            .iter()
+            .position(|b| b.code == code)
+            .unwrap_or_else(|| panic!("liquid base {code} not defined"))
+    };
+
+    // composite melt endmembers (liq_G25w, 8-oxide restriction)
+    for cd in LIQ_G25W {
+        let parts: Vec<(usize, f64)> = cd.parts.iter().map(|&(c, n)| (base_index(c), n)).collect();
+        let mut oxide_col = [0.0f64; 8];
+        let (mut molar_mass, mut n_atoms) = (0.0, 0.0);
+        let (mut h0, mut s0, mut v0) = (0.0, 0.0, 0.0);
+        let mut cp = [0.0f64; 4];
+        for &(bi, n) in &parts {
+            let b = &bases[bi];
+            for k in 0..8 {
+                oxide_col[k] += n * b.oxide_col[k];
+            }
+            molar_mass += n * b.molar_mass_kg;
+            n_atoms += n * b.n_atoms;
+            h0 += n * b.h0;
+            s0 += n * b.s0;
+            v0 += n * b.v0;
+            for k in 0..4 {
+                cp[k] += n * b.cp[k];
+            }
+        }
+        // nominal pure-endmember parameters (the composite branch of
+        // gibbs_j_mol supersedes them; kept consistent for reporting)
+        h0 += cd.de;
+        s0 += cd.ds;
+        v0 += cd.dv;
+        endmembers.push(Endmember {
+            name: display(cd.code),
+            code: Box::leak(cd.code.to_string().into_boxed_str()),
+            fluid: false,
+            liquid: true,
+            composite: Some((parts, cd.de, cd.ds, cd.dv)),
+            oxide_col,
+            h0,
+            s0,
+            v0,
+            cp,
+            n_atoms,
+            molar_mass_kg: molar_mass,
+            a0: 0.0,
+            k0: 0.0,
+            kprime: 0.0,
+            kdprime: 0.0,
+            dkdt: 0.0,
+        });
+    }
+
+    Dataset { endmembers, bases }
 }
 
 fn dataset() -> &'static Dataset {
@@ -249,7 +414,8 @@ fn dataset() -> &'static Dataset {
     DATA.get_or_init(parse_dataset)
 }
 
-/// All endmembers of the embedded dataset, in TSV order.
+/// All endmembers of the embedded dataset, in TSV order followed by the
+/// composite melt endmembers.
 pub fn endmembers() -> Vec<Endmember> {
     dataset().endmembers.clone()
 }
@@ -276,7 +442,9 @@ pub fn solution_group_names() -> Vec<&'static str> {
 
 /// Endmember indices per solution phase, in [`solution_group_names`] order.
 /// Feldspar is one solution (ab-an-san) following the THERMOCALC fsp_H22
-/// model; muscovite and microcline are pure phases in v0.3.
+/// model; muscovite and microcline are pure phases. The melt group carries
+/// the liq_G25w composite endmembers in model order
+/// [q4L, slL, wo1L, fo2L, fa2L, jdL, kjL, ctL, h2o1L].
 pub fn solution_groups() -> Vec<Vec<usize>> {
     vec![
         vec![idx("albite"), idx("anorthite"), idx("sanidine")],
@@ -291,59 +459,387 @@ pub fn solution_groups() -> Vec<Vec<usize>> {
         vec![idx("phlogopite"), idx("annite")],
         vec![
             idx("melt-quartz"),
-            idx("melt-albite"),
-            idx("melt-anorthite"),
-            idx("melt-wollastonite"),
-            idx("melt-enstatite"),
-            idx("melt-forsterite"),
-            idx("melt-diopside"),
             idx("melt-silica"),
+            idx("melt-wollastonite"),
+            idx("melt-forsterite"),
+            idx("melt-fayalite"),
+            idx("melt-jadeite"),
             idx("melt-K-feldspar"),
+            idx("melt-Ca-tschermaks"),
             idx("melt-H2O"),
         ],
     ]
 }
 
-/// Symmetric subregular interaction parameters W_ij in J/mol per solution
-/// group, aligned with [`solution_group_names`]. Source: THERMOCALC ds6 /
-/// H18-corrected solution models as distributed in the Weller et al. (2024)
-/// and Green et al. (2025) releases (burnman ig51G25 module): fsp_H22
-/// (an-ab 14.6, san-ab 24.1, san-an 48.5 kJ), cpx_W24, ol_H18 (fo-fa 9 kJ),
-/// g_W24, bi_G25 (ann-phl 12 kJ). Melt is ideal in v0.3 (documented).
-/// Asymmetric (Redlich-Kister) models are approximated by their binary W
-/// values; see docs/CALIBRATION.md.
-pub fn solution_interactions() -> Vec<Vec<Vec<f64>>> {
-    let mut w = vec![vec![vec![0.0f64; 12]; 12]; 6];
-    // feldspar: [ab, an, san]
-    w[0][0][1] = 14600.0;
-    w[0][0][2] = 24100.0;
-    w[0][1][2] = 48500.0;
-    // clinopyroxene: [en, di, hed, jd]
-    let cpx = [
-        (0, 2, 29800.0),
-        (0, 3, 40000.0),
-        (1, 2, 25800.0),
-        (1, 3, 26000.0),
-        (2, 3, 24000.0),
-    ];
-    for &(i, j, v) in &cpx {
-        w[1][i][j] = v;
-        w[1][j][i] = v;
+/// Asymmetric (van-Laar / Redlich-Kister) solution model with site-based
+/// (Temkin) ideal mixing, ported 1:1 from the burnman ig51G25 module.
+///
+/// The non-ideal part follows burnman's `AsymmetricRegularSolution`
+/// (HP2003 asymmetric regular solution): with
+/// `phi_i = alpha_i x_i / sum_k alpha_k x_k` and
+/// `q_ij = delta_ij - phi_j`, the non-ideal partial Gibbs energies are
+/// `mu_i = -alpha_i sum_{j<k} q_ij W_jk q_ik` with the Redlich-Kister
+/// transform `W_jk = 2 (wE_jk - T wS_jk + P wV_jk) / (alpha_j + alpha_k)`.
+/// The ideal part is the site model: `RT ln a_i^site` from the endmember
+/// site occupancies [`nocc`] and multiplicities [`mult`], using burnman's
+/// regularised logarithm ([`logish`]).
+#[derive(Clone, Debug)]
+pub struct SolutionModel {
+    /// Redlich-Kister asymmetry parameters, one per group endmember.
+    pub alphas: Vec<f64>,
+    /// Raw upper-triangular interaction energies wE_ij [J/mol], jagged
+    /// row-major: row i holds the pairs (i, i+1) ... (i, n-1).
+    pub we: Vec<Vec<f64>>,
+    /// Raw upper-triangular entropy interactions wS_ij [J/mol/K].
+    pub ws: Vec<Vec<f64>>,
+    /// Raw upper-triangular volume interactions wV_ij [m3/mol].
+    pub wv: Vec<Vec<f64>>,
+    /// Site occupancies `nocc[i][s]`: species s on the sites of endmember
+    /// i (burnman `endmember_noccupancies`).
+    pub nocc: Vec<Vec<f64>>,
+    /// Site multiplicities (burnman `site_multiplicities`).
+    pub mult: Vec<Vec<f64>>,
+}
+
+/// burnman's regularised logarithm: `ln(x)` for `x > eps`, and a second-
+/// order Taylor pad about `eps` below it, so that occupancies of exactly
+/// zero stay finite (burnman `logish`, eps = f64::EPSILON).
+pub fn logish(v: f64) -> f64 {
+    let eps = f64::EPSILON;
+    if v > eps {
+        v.ln()
+    } else {
+        let f = 1.0 - v / eps;
+        eps.ln() - f - f * f / 2.0
     }
-    // olivine: [fo, fa]
-    w[2][0][1] = 9000.0;
-    w[2][1][0] = 9000.0;
-    // garnet: [py, alm, gr]
-    w[3][0][1] = 4000.0;
-    w[3][1][0] = 4000.0;
-    w[3][0][2] = 45400.0;
-    w[3][2][0] = 45400.0;
-    w[3][1][2] = 17000.0;
-    w[3][2][1] = 17000.0;
-    // biotite: [phl, ann]
-    w[4][0][1] = 12000.0;
-    w[4][1][0] = 12000.0;
-    w
+}
+
+/// Effective pair interaction `W_jk(T, P)` including the Redlich-Kister
+/// transform and the `-T wS + P wV` assembly (burnman semantics).
+fn pair_w(m: &SolutionModel, lo: usize, hi: usize, t: f64, p: f64) -> f64 {
+    let raw = m.we[lo][hi - lo - 1] - t * m.ws[lo][hi - lo - 1] + p * m.wv[lo][hi - lo - 1];
+    2.0 * raw / (m.alphas[lo] + m.alphas[hi])
+}
+
+impl SolutionModel {
+    /// Log ideal (site-based Temkin) activities `ln a_i^site`, including
+    /// burnman's per-endmember normalisation constants.
+    pub fn log_ideal_activities(&self, x: &[f64]) -> Vec<f64> {
+        let n = self.alphas.len();
+        let ns = self.nocc[0].len();
+        let mut sn = vec![0.0f64; ns];
+        let mut sm = vec![0.0f64; ns];
+        for k in 0..n {
+            for s in 0..ns {
+                sn[s] += x[k] * self.nocc[k][s];
+                sm[s] += x[k] * self.mult[k][s];
+            }
+        }
+        let ls: Vec<f64> = sn.iter().map(|&v| logish(v)).collect();
+        let lm: Vec<f64> = sm.iter().map(|&v| logish(v)).collect();
+        (0..n)
+            .map(|i| {
+                let mut acc = 0.0;
+                for s in 0..ns {
+                    acc += self.nocc[i][s] * (ls[s] - lm[s]);
+                    // normalisation constant: -sum_s nocc_is (logish nocc_is
+                    // - logish mult_is), i.e. minus the pure-endmember
+                    // configurational entropy in R units
+                    acc -= self.nocc[i][s] * (logish(self.nocc[i][s]) - logish(self.mult[i][s]));
+                }
+                acc
+            })
+            .collect()
+    }
+
+    /// Site-based ideal partial Gibbs energies `RT ln a_i^site` [J/mol].
+    pub fn site_ideal_partials(&self, x: &[f64], t: f64) -> Vec<f64> {
+        let rt = RGAS * t;
+        self.log_ideal_activities(x)
+            .into_iter()
+            .map(|v| rt * v)
+            .collect()
+    }
+
+    /// Total site-based ideal Gibbs energy `sum_i x_i RT ln a_i^site` [J/mol].
+    pub fn site_ideal_g(&self, x: &[f64], t: f64) -> f64 {
+        let rt = RGAS * t;
+        self.log_ideal_activities(x)
+            .iter()
+            .zip(x.iter())
+            .map(|(l, xi)| rt * l * xi)
+            .sum()
+    }
+
+    /// van-Laar non-ideal partial Gibbs energies (q-W-q) [J/mol]. These are
+    /// simultaneously the partial molar and the ambient gradient of the
+    /// total excess (verified against burnman to 1e-10 J/mol).
+    pub fn excess_partials(&self, x: &[f64], t: f64, p: f64) -> Vec<f64> {
+        let n = self.alphas.len();
+        let s: f64 = (0..n).map(|k| self.alphas[k] * x[k]).sum();
+        let phi: Vec<f64> = (0..n).map(|k| self.alphas[k] * x[k] / s).collect();
+        (0..n)
+            .map(|i| {
+                let mut acc = 0.0;
+                for j in 0..n {
+                    let qij = if i == j { 1.0 - phi[j] } else { -phi[j] };
+                    if qij == 0.0 {
+                        continue;
+                    }
+                    for k in 0..n {
+                        if j == k {
+                            continue;
+                        }
+                        let qik = if i == k { 1.0 - phi[k] } else { -phi[k] };
+                        if qik == 0.0 {
+                            continue;
+                        }
+                        let lo = j.min(k);
+                        let hi = j.max(k);
+                        acc += qij * pair_w(self, lo, hi, t, p) * qik;
+                    }
+                }
+                -0.5 * self.alphas[i] * acc
+            })
+            .collect()
+    }
+
+    /// Total van-Laar excess Gibbs energy `sum_i x_i mu_i^qWq` [J/mol].
+    pub fn excess_g(&self, x: &[f64], t: f64, p: f64) -> f64 {
+        let mu = self.excess_partials(x, t, p);
+        mu.iter().zip(x.iter()).map(|(m, xi)| m * xi).sum()
+    }
+
+    /// Full activity `a_i = exp(ln a_i^site + mu_i^qWq / RT)` (burnman
+    /// `activities`): the quantity that enters mass-action expressions.
+    pub fn activities(&self, x: &[f64], t: f64, p: f64) -> Vec<f64> {
+        let rt = RGAS * t;
+        let lna = self.log_ideal_activities(x);
+        let mu = self.excess_partials(x, t, p);
+        lna.iter()
+            .zip(mu.iter())
+            .map(|(l, m)| (l + m / rt).exp())
+            .collect()
+    }
+}
+
+/// Ambient gradient of the site-based ideal Gibbs term,
+/// `d/dx_i sum_j x_j RT ln a_j^site`, by central finite differences
+/// (one-sided near the simplex boundary). The van-Laar part contributes its
+/// exact q-W-q partials, which are the ambient gradient of the excess by
+/// construction, so the two together are the exact gradient of the total
+/// mixing term up to finite-difference error (~1e-9 J/mol).
+pub fn site_ideal_gradient(m: &SolutionModel, x: &[f64], t: f64) -> Vec<f64> {
+    let n = x.len();
+    let h = 1e-7;
+    let base = m.site_ideal_g(x, t);
+    (0..n)
+        .map(|i| {
+            let mut xp = x.to_vec();
+            if xp[i] > 2.0 * h {
+                let mut xm = x.to_vec();
+                xp[i] += h;
+                xm[i] -= h;
+                (m.site_ideal_g(&xp, t) - m.site_ideal_g(&xm, t)) / (2.0 * h)
+            } else {
+                xp[i] += h;
+                (m.site_ideal_g(&xp, t) - base) / h
+            }
+        })
+        .collect()
+}
+
+/// Asymmetric (van-Laar / Redlich-Kister) solution models ported 1:1 from
+/// the burnman ig51G25 module (THERMOCALC igG25-H18corr release,
+/// 2024-12-21). Raw upper-triangular interaction parameters w_ij are stored
+/// exactly as distributed; the 2/(alpha_j+alpha_k) Redlich-Kister transform
+/// and the -T*wS + P*wV assembly happen in `pair_w`. Entropy/volume columns
+/// are burnman SI values (J/mol/K, m3/mol).
+pub fn solution_models() -> Vec<SolutionModel> {
+    vec![
+        // feldspar (ab, an, san) — burnman fsp_H22
+        SolutionModel {
+            alphas: vec![0.674, 0.55, 1.0],
+            we: vec![
+                vec![14600.0, 24100.000000000004],
+                vec![48500.0],
+            ],
+            ws: vec![
+                vec![9.350000000000001, 9.57],
+                vec![-0.0],
+            ],
+            wv: vec![
+                vec![-4.0000000000000003e-07, 3.380000000000001e-06],
+                vec![-1.3e-06],
+            ],
+            nocc: vec![
+                vec![1.0, 0.0, 0.0, 0.25, 0.75],
+                vec![0.0, 1.0, 0.0, 0.5, 0.5],
+                vec![0.0, 0.0, 1.0, 0.25, 0.75],
+            ],
+            mult: vec![
+                vec![1.0, 1.0, 1.0, 1.0, 1.0],
+                vec![1.0, 1.0, 1.0, 1.0, 1.0],
+                vec![1.0, 1.0, 1.0, 1.0, 1.0],
+            ],
+        },
+        // clinopyroxene (en, di, hed, jd) — burnman cpx_W24 [cen, di, cess, jd]
+        SolutionModel {
+            alphas: vec![1.0, 1.2, 1.9, 1.2],
+            we: vec![
+                vec![29800.0, 57300.0, 40000.0],
+                vec![8000.0, 26000.0],
+                vec![3000.0],
+            ],
+            ws: vec![
+                vec![0.0, 0.0, 0.0],
+                vec![0.0, 0.0],
+                vec![0.0],
+            ],
+            wv: vec![
+                vec![-3.0000000000000004e-07, 0.0, 0.0],
+                vec![0.0, 0.0],
+                vec![0.0],
+            ],
+            nocc: vec![
+                vec![1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.5, 0.0],
+                vec![1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.5, 0.0],
+                vec![0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.25, 0.25],
+                vec![0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.5, 0.0],
+            ],
+            mult: vec![
+                vec![1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.5, 0.5],
+                vec![1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.5, 0.5],
+                vec![1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.5, 0.5],
+                vec![1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.5, 0.5],
+            ],
+        },
+        // olivine (fo, fa) — burnman ol_H18 [fo, fa]
+        SolutionModel {
+            alphas: vec![1.0, 1.0],
+            we: vec![
+                vec![9000.0],
+            ],
+            ws: vec![
+                vec![0.0],
+            ],
+            wv: vec![
+                vec![0.0],
+            ],
+            nocc: vec![
+                vec![1.0, 0.0, 0.0, 0.0, 1.0],
+                vec![0.0, 1.0, 0.0, 1.0, 0.0],
+            ],
+            mult: vec![
+                vec![1.0, 1.0, 1.0, 1.0, 1.0],
+                vec![1.0, 1.0, 1.0, 1.0, 1.0],
+            ],
+        },
+        // garnet (py, alm, gr) — burnman g_W24 restricted to [py, alm, gr]
+        SolutionModel {
+            alphas: vec![1.0, 1.0, 2.5],
+            we: vec![
+                vec![4000.0, 45400.0],
+                vec![17000.0],
+            ],
+            ws: vec![
+                vec![-0.0, 10.0],
+                vec![10.0],
+            ],
+            wv: vec![
+                vec![1.0e-06, 4e-07],
+                vec![1.0e-06],
+            ],
+            nocc: vec![
+                vec![3.0, 0.0, 0.0, 2.0],
+                vec![0.0, 3.0, 0.0, 2.0],
+                vec![0.0, 0.0, 3.0, 2.0],
+            ],
+            mult: vec![
+                vec![3.0, 3.0, 3.0, 2.0],
+                vec![3.0, 3.0, 3.0, 2.0],
+                vec![3.0, 3.0, 3.0, 2.0],
+            ],
+        },
+        // biotite (phl, ann) — burnman bi_G25 [phl, ann]
+        SolutionModel {
+            alphas: vec![1.0, 1.0],
+            we: vec![
+                vec![12000.0],
+            ],
+            ws: vec![
+                vec![0.0],
+            ],
+            wv: vec![
+                vec![0.0],
+            ],
+            nocc: vec![
+                vec![1.0, 0.0, 0.0, 0.0, 0.0, 2.0, 0.0, 1.0, 1.0, 2.0, 0.0],
+                vec![0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 2.0, 1.0, 1.0, 2.0, 0.0],
+            ],
+            mult: vec![
+                vec![1.0, 1.0, 1.0, 1.0, 1.0, 2.0, 2.0, 2.0, 2.0, 2.0, 2.0],
+                vec![1.0, 1.0, 1.0, 1.0, 1.0, 2.0, 2.0, 2.0, 2.0, 2.0, 2.0],
+            ],
+        },
+        // melt (liq_G25w restricted to the 8-oxide basis) — burnman liq_G25w
+        // [q4L, slL, wo1L, fo2L, fa2L, jdL, kjL, ctL, h2o1L]
+        SolutionModel {
+            alphas: vec![100.0, 120.0, 140.0, 240.0, 100.0, 120.0, 100.0, 100.0, 65.0],
+            we: vec![
+                vec![9199.999999999998, -10300.0, -47600.0, -13100.0, -15500.0, -20100.0, -14200.0, 18700.0],
+                vec![-28500.000000000004, 1200.0, 2500.0, 18800.0, 6900.0, 3699.9999999999995, 24300.0],
+                vec![25900.0, 13900.0, 100.0, -500.00000000000006, 9600.0, 53200.0],
+                vec![17900.0, 100.0, 3800.0, -7600.0, 21000.0],
+                vec![8300.0, 9400.0, -6100.0, 20900.0],
+                vec![-4700.0, 6799.999999999999, -10100.0],
+                vec![-5400.0, 2000.0],
+                vec![8900.0],
+            ],
+            ws: vec![
+                vec![0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                vec![0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                vec![0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                vec![0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                vec![0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                vec![0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                vec![0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                vec![0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+            ],
+            wv: vec![
+                vec![-8e-07, 0.0, -4.309999999999999e-05, -5.300000000000001e-06, -1.1e-06, -5.000000000000001e-07, 3.0000000000000004e-07, -7.100000000000001e-06],
+                vec![8.3e-06, 1.0000000000000002e-06, 0.0, 4e-07, 1.0000000000000002e-06, 0.0, -9.4e-06],
+                vec![7.000000000000001e-07, 0.0, -3.0000000000000004e-07, 1.0000000000000002e-06, -4e-07, -1.1000000000000001e-05],
+                vec![3.0000000000000004e-07, 7.000000000000001e-07, 7.000000000000001e-07, 0.0, -1.67e-05],
+                vec![-4e-07, 1.0000000000000002e-06, 0.0, -1.6000000000000003e-05],
+                vec![1.0000000000000002e-06, 0.0, -6.000000000000001e-07],
+                vec![0.0, 6.000000000000001e-07],
+                vec![-3.0000000000000004e-07],
+            ],
+            nocc: vec![
+                vec![1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 2.0, 0.0],
+                vec![0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 2.0, 0.0],
+                vec![0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 2.0, 0.0],
+                vec![0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 4.0, 0.0, 2.0, 0.0],
+                vec![0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 4.0, 2.0, 0.0],
+                vec![0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 2.0, 0.0],
+                vec![0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 2.0, 0.0],
+                vec![0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 2.0, 0.0],
+                vec![0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 2.0],
+            ],
+            mult: vec![
+                vec![1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 2.0, 2.0],
+                vec![1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 2.0, 2.0],
+                vec![1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 2.0, 2.0],
+                vec![1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 4.0, 4.0, 4.0, 4.0, 2.0, 2.0],
+                vec![1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 4.0, 4.0, 4.0, 4.0, 2.0, 2.0],
+                vec![1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 2.0, 2.0],
+                vec![1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 2.0, 2.0],
+                vec![1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 2.0, 2.0],
+                vec![0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 2.0, 2.0],
+            ],
+        },
+    ]
 }
 
 /// Column layout of a [`crate::solver::SolvSolution`]: pure endmembers
@@ -452,8 +948,17 @@ pub fn equilibrium(
     let matrix = composition_matrix();
     let c = gibbs_at(t_kelvin, p_pascal);
     let groups = solution_groups();
-    let w = solution_interactions();
-    let sol = crate::solver::minimize_solutions(&matrix, bulk, &c, &groups, &w, t_kelvin)?;
+    let models = solution_models();
+    let sol = crate::solver::minimize_solutions(
+        &matrix,
+        bulk,
+        &c,
+        &groups,
+        &models,
+        t_kelvin,
+        p_pascal,
+        None,
+    )?;
     let phases = phase_report(&sol);
     Ok((sol, phases))
 }
@@ -488,6 +993,41 @@ mod tests {
             + fo.cp[2] / (298.15 * 298.15)
             + fo.cp[3] / 298.15f64.sqrt();
         assert!((cp - 118.7).abs() < 3.0, "Cp(298) = {cp}");
+    }
+
+    #[test]
+    fn composite_melt_gibbs_is_mechanical_solution() {
+        // q4L = 4 qL + [1570, 0, -3.1e-7]: the composite branch must equal
+        // the explicit MechanicalSolution combination of the qL base.
+        let ems = endmembers();
+        let q4 = ems.iter().find(|e| e.name == "melt-quartz").unwrap();
+        // qL liquid EoS inline (HP_TMTL with a0 = 0, cp1..3 = 0)
+        let ql_g = |t: f64, p: f64| -> f64 {
+            let h = -921102.0 + 82.5 * (t - 298.15);
+            let s = 16.4 + 82.5 * (t / 298.15).ln();
+            let g_thermal = h - t * s;
+            let vref = 2.73e-5;
+            let kref = 2.2e10 - 3.5e6 * (t - 298.15);
+            let (a, b, c) = tait_constants(9.46, kref, -4.3e-10);
+            let dp = p - 1e5;
+            let base = (1.0 + b * dp).max(1e-9);
+            let int_vdp =
+                dp * vref * (1.0 - a + a * (1.0 - base.powf(1.0 - c)) / (b * (c - 1.0) * dp));
+            g_thermal + int_vdp
+        };
+        for &(t, p) in &[(1273.15f64, 5e8f64), (973.15, 1e9), (1473.15, 2e8)] {
+            let expected = 4.0 * ql_g(t, p) + 1570.0 - 3.1e-7 * (p - 1e5);
+            let g4 = q4.gibbs_j_mol(t, p);
+            assert!(
+                (g4 - expected).abs() < 1e-6,
+                "q4L G({t},{p}) = {g4}, MechanicalSolution expectation {expected}"
+            );
+        }
+        // and the composite must fall smoothly with T (no step artefacts)
+        let g4a = q4.gibbs_j_mol(1273.15, 5e8);
+        let g4b = q4.gibbs_j_mol(1274.15, 5e8);
+        let dgd_t = g4b - g4a;
+        assert!(dgd_t < 0.0 && dgd_t > -2000.0, "q4L dG/dT = {dgd_t}");
     }
 
     #[test]

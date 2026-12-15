@@ -206,55 +206,31 @@ pub struct SolvSolution {
     pub col_group: Vec<i64>,
 }
 
-/// Minimize Gibbs energy with ideal-mixing solution phases.
+/// Minimize Gibbs energy with asymmetric solution phases.
 ///
 /// A vertex LP over endmembers can never place more than M phases, so an
 /// internally mixed solution is invisible to it. The scheme here is the
 /// classic two-level one: each solution phase is a single pseudo-column
 /// whose composition and Gibbs energy are recomputed every iteration from
-/// the Boltzmann-weighted internal fractions `x_i ~ exp(-(c_i - a_i.mu)/RT)`
-/// of its endmembers, while the outer exact dual LP over columns decides
-/// which phases exist. The fixed point (LP potentials <-> internal
-/// fractions) is iterated until stable.
+/// the Boltzmann-weighted internal fractions
+/// `x_i ~ exp(-(c_i - a_i.mu - dPhi/dx_i)/RT)` of its endmembers, while the
+/// outer exact dual LP over columns decides which phases exist. The mixing
+/// term `Phi(x)` is the site-based (Temkin) ideal Gibbs plus the van-Laar
+/// (Redlich-Kister) excess of [`crate::thermo::SolutionModel`]; its exact
+/// gradient (q-W-q partials for the excess, finite differences for the
+/// site-ideal part) keeps the inner fixed point a stationary point of the
+/// column Gibbs. The fixed point (LP potentials <-> internal fractions) is
+/// iterated until stable.
 pub fn minimize_solutions(
     a: &[Vec<f64>],
     b: &[f64],
     c: &[f64],
     groups: &[Vec<usize>],
-    w: &[Vec<Vec<f64>>],
+    models: &[crate::thermo::SolutionModel],
     t_k: f64,
+    p_pa: f64,
+    x_seed: Option<&[Vec<f64>]>,
 ) -> Result<SolvSolution, String> {
-    // Multi-start: the LP/chemical-potential iteration has more than one
-    // self-consistent fixed point (a subsolidus one and a melt-bearing one),
-    // and which one uniform seeding lands in is a coin flip. Run a second
-    // start seeded at the single endmember with the lowest reduced cost of
-    // the first solution and keep the lower-objective result.
-    let uniform: Vec<Vec<f64>> = groups
-        .iter()
-        .map(|g| vec![1.0 / g.len() as f64; g.len()])
-        .collect();
-    let s1 = solve_with_x(a, b, c, groups, w, t_k, &uniform)?;
-    if groups.is_empty() {
-        return Ok(s1);
-    }
-    let mut best = (f64::INFINITY, 0usize, 0usize);
-    for (k, g) in groups.iter().enumerate() {
-        for (ii, &j) in g.iter().enumerate() {
-            let dot: f64 = (0..b.len()).map(|comp| a[comp][j] * s1.mu[comp]).sum();
-            let rc = c[j] - dot;
-            if rc < best.0 {
-                best = (rc, k, ii);
-            }
-        }
-    }
-    let mut x2 = uniform.clone();
-    for (ii, v) in x2[best.1].iter_mut().enumerate() {
-        *v = if ii == best.2 { 1.0 } else { 1e-9 };
-    }
-    let s2 = match solve_with_x(a, b, c, groups, w, t_k, &x2) {
-        Ok(s) => s,
-        Err(_) => s1.clone(),
-    };
     let obj = |s: &SolvSolution| -> f64 {
         s.col_g
             .iter()
@@ -262,11 +238,124 @@ pub fn minimize_solutions(
             .map(|(g, n)| g * n)
             .sum()
     };
-    if obj(&s2).is_finite() && obj(&s2) < obj(&s1) {
-        Ok(s2)
-    } else {
-        Ok(s1)
+    let melt_amt = |s: &SolvSolution| -> f64 {
+        let mi = (groups.len() - 1) as i64;
+        s.col_group.iter().zip(s.amounts.iter())
+            .filter(|(g, _)| **g == mi).map(|(_, v)| v).sum()
+    };
+    // The LP/chemical-potential iteration has more than one self-consistent
+    // fixed point (a subsolidus one and a melt-bearing one), so solving each
+    // P-T point independently hops between basins and produces step-like
+    // paths. Two regimes:
+    //
+    //  * Continuation (`x_seed` given, e.g. the neighbouring point's internal
+    //    fractions on a heating path): track the seeded basin. This is what
+    //    makes a plotted phase-composition path gradual instead of jumpy.
+    //  * Independent (no seed): multi-start over a uniform seed and a seed at
+    //    the single endmember with the lowest reduced cost of the first
+    //    solution, keeping the lower-objective result.
+    let uniform: Vec<Vec<f64>> = groups
+        .iter()
+        .map(|g| vec![1.0 / g.len() as f64; g.len()])
+        .collect();
+    let (mut best_sol, best_obj) = match x_seed {
+        Some(seed) if !groups.is_empty() => {
+            let s = solve_with_x(a, b, c, groups, models, t_k, p_pa, seed)?;
+            let o = obj(&s);
+            (s, o)
+        }
+        _ => {
+            let s1 = solve_with_x(a, b, c, groups, models, t_k, p_pa, &uniform)?;
+            if groups.is_empty() {
+                return Ok(s1);
+            }
+            let mut best = (f64::INFINITY, 0usize, 0usize);
+            for (k, g) in groups.iter().enumerate() {
+                for (ii, &j) in g.iter().enumerate() {
+                    let dot: f64 = (0..b.len()).map(|comp| a[comp][j] * s1.mu[comp]).sum();
+                    let rc = c[j] - dot;
+                    if rc < best.0 {
+                        best = (rc, k, ii);
+                    }
+                }
+            }
+            let mut x2 = uniform.clone();
+            for (ii, v) in x2[best.1].iter_mut().enumerate() {
+                *v = if ii == best.2 { 1.0 } else { 1e-9 };
+            }
+            let s2 = match solve_with_x(a, b, c, groups, models, t_k, p_pa, &x2) {
+                Ok(s) => s,
+                Err(_) => s1.clone(),
+            };
+            let o1 = obj(&s1);
+            let o2 = obj(&s2);
+            if std::env::var_os("STRATUM_DEBUG").is_some() {
+                eprintln!("[ms] T={t_k:.1} s1 obj={o1:.1} melt={:.4} | s2 obj={o2:.1} melt={:.4}",
+                    melt_amt(&s1), melt_amt(&s2));
+            }
+            if o2.is_finite() && o2 < o1 {
+                (s2, o2)
+            } else {
+                (s1, o1)
+            }
+        }
+    };
+
+    // Crutch detection. A pseudo-column scheme restricts each solution phase
+    // to a single locked composition; when the 16-column cone barely spans
+    // the bulk, the outer LP can be forced to use a solution column purely as
+    // a mass-balance ingredient even though every one of its endmembers is
+    // thermodynamically unwanted (positive reduced cost) at the solution's
+    // own potentials. Those are artefactual basins (e.g. a sliver of melt
+    // tens of degrees below the solidus). Detect them and, when found, run
+    // the exact full endmember LP once and seed a third start from its
+    // assemblage, keeping whichever start has the lowest objective.
+    let has_crutch = |sol: &SolvSolution| -> bool {
+        for (ci, &g) in sol.col_group.iter().enumerate() {
+            // only a *significant* solution column counts: tiny legitimate
+            // solution amounts (trace biotite etc.) would otherwise fire the
+            // expensive full-LP reseed at nearly every P-T point
+            if g < 0 || sol.amounts[ci] <= 1e-2 {
+                continue;
+            }
+            let all_unwanted = groups[g as usize].iter().all(|&j| {
+                let dot: f64 = (0..b.len()).map(|comp| a[comp][j] * sol.mu[comp]).sum();
+                c[j] - dot > 0.0
+            });
+            if all_unwanted {
+                return true;
+            }
+        }
+        false
+    };
+    if std::env::var_os("STRATUM_DEBUG").is_some() {
+        eprintln!("[ms]   best obj={best_obj:.1} melt={:.4} crutch={}",
+            melt_amt(&best_sol), has_crutch(&best_sol));
     }
+    if has_crutch(&best_sol) && std::env::var_os("STRATUM_NO_RESEED").is_none() {
+        if let Ok(fb) = minimize(a, b, c) {
+            let mut x3: Vec<Vec<f64>> = groups
+                .iter()
+                .map(|g| vec![1.0 / g.len() as f64; g.len()])
+                .collect();
+            for (k, g) in groups.iter().enumerate() {
+                let total: f64 = g.iter().map(|&j| fb.amounts[j]).sum();
+                if total > 1e-12 {
+                    x3[k] = g.iter().map(|&j| (fb.amounts[j] / total).max(1e-9)).collect();
+                }
+            }
+            if let Ok(s3) = solve_with_x(a, b, c, groups, models, t_k, p_pa, &x3) {
+                if std::env::var_os("STRATUM_DEBUG").is_some() {
+                    eprintln!("[ms]   s3 obj={:.1} melt={:.4}", obj(&s3), melt_amt(&s3));
+                }
+                let o3 = obj(&s3);
+                if o3.is_finite() && o3 < best_obj {
+                    best_sol = s3;
+                }
+            }
+        }
+    }
+    Ok(best_sol)
 }
 
 fn solve_with_x(
@@ -274,8 +363,9 @@ fn solve_with_x(
     b: &[f64],
     c: &[f64],
     groups: &[Vec<usize>],
-    w: &[Vec<Vec<f64>>],
+    models: &[crate::thermo::SolutionModel],
     t_k: f64,
+    p_pa: f64,
     x_init: &[Vec<f64>],
 ) -> Result<SolvSolution, String> {
     let m = b.len();
@@ -310,8 +400,10 @@ fn solve_with_x(
                        groups: &[Vec<usize>],
                        a: &[Vec<f64>],
                        c: &[f64],
+                       models: &[crate::thermo::SolutionModel],
                        m: usize,
-                       rt: f64| {
+                       t_k: f64,
+                       p_pa: f64| {
         for (k, g) in groups.iter().enumerate() {
             let col = pure.len() + k;
             let mut comp = vec![0.0; m];
@@ -321,22 +413,27 @@ fn solve_with_x(
                     comp[cp] += x[k][ii] * a[cp][j];
                 }
                 gval += x[k][ii] * c[j];
-                if x[k][ii] > 0.0 {
-                    gval += rt * x[k][ii] * x[k][ii].ln();
-                }
-                // symmetric subregular excess: sum_{i<j} W_ij x_i x_j
-                let wk = w.get(k);
-                for jj in (ii + 1)..g.len() {
-                    if let Some(wm) = wk.and_then(|row| row.get(ii)).and_then(|r| r.get(jj)) {
-                        gval += wm * x[k][ii] * x[k][jj];
-                    }
-                }
             }
+            // mixing term: site-based (Temkin) ideal Gibbs + van-Laar excess
+            let mk = &models[k];
+            gval += mk.site_ideal_g(&x[k], t_k);
+            gval += mk.excess_g(&x[k], t_k, p_pa);
             col_comp[col] = comp;
             col_c[col] = gval;
         }
     };
-    rebuild(&mut col_comp, &mut col_c, &x, groups, a, c, m, 8.314_462_618 * t_k);
+    rebuild(
+        &mut col_comp,
+        &mut col_c,
+        &x,
+        groups,
+        a,
+        c,
+        models,
+        m,
+        t_k,
+        p_pa,
+    );
 
     let rt = 8.314_462_618 * t_k;
     let mut sol = SolvSolution {
@@ -381,13 +478,13 @@ fn solve_with_x(
                             x[k] = vec![1.0 / g.len() as f64; g.len()];
                         }
                     }
-                    rebuild(&mut col_comp, &mut col_c, &x, groups, a, c, m, rt);
+                    rebuild(&mut col_comp, &mut col_c, &x, groups, a, c, models, m, t_k, p_pa);
                     continue;
                 };
                 col_comp = cc;
                 col_c = cg;
                 x = gx;
-                rebuild(&mut col_comp, &mut col_c, &x, groups, a, c, m, rt);
+                rebuild(&mut col_comp, &mut col_c, &x, groups, a, c, models, m, t_k, p_pa);
                 if restored {
                     break;
                 }
@@ -403,25 +500,20 @@ fn solve_with_x(
         good = Some((col_comp.clone(), col_c.clone(), x.clone()));
         // inner: damped Boltzmann-weighted internal fractions from reduced
         // costs. Undamped updates overshoot by O(1) and destabilise the
-        // outer cone; 50% relaxation converges without oscillation.
+        // outer cone; 50% relaxation converges without oscillation. The
+        // mixing gradient dPhi/dx_i is the exact q-W-q partial for the
+        // van-Laar excess plus a finite-difference gradient for the
+        // site-ideal term (both are the ambient gradient of the column
+        // Gibbs, so the fixed point is its simplex stationary point).
         let mut max_dx = 0.0f64;
         for (k, g) in groups.iter().enumerate() {
+            let mk = &models[k];
+            let mu_exc = mk.excess_partials(&x[k], t_k, p_pa);
+            let gs = crate::thermo::site_ideal_gradient(mk, &x[k], t_k);
             let mut mu_i = Vec::with_capacity(g.len());
             for (ii, &j) in g.iter().enumerate() {
                 let dot: f64 = (0..m).map(|comp| a[comp][j] * inner.mu[comp]).sum();
-                // d/dx_i of the symmetric excess term: sum_j W_ij x_j
-                let excess: f64 = w
-                    .get(k)
-                    .and_then(|row| row.get(ii))
-                    .map(|row| {
-                        row.iter()
-                            .enumerate()
-                            .filter(|&(jj, _)| jj != ii && jj < g.len())
-                            .map(|(jj, &wij)| wij * x[k][jj])
-                            .sum()
-                    })
-                    .unwrap_or(0.0);
-                mu_i.push(c[j] - dot + excess);
+                mu_i.push(c[j] - dot + mu_exc[ii] + gs[ii]);
             }
             let mmin = mu_i.iter().cloned().fold(f64::INFINITY, f64::min);
             let w: Vec<f64> = mu_i
@@ -436,7 +528,7 @@ fn solve_with_x(
                 x[k][ii] = nx;
             }
         }
-        rebuild(&mut col_comp, &mut col_c, &x, groups, a, c, m, rt);
+        rebuild(&mut col_comp, &mut col_c, &x, groups, a, c, models, m, t_k, p_pa);
         sol.x = x.clone();
         if max_dx < 1e-6 {
             break;
@@ -477,24 +569,15 @@ fn solve_with_x(
         let mut target: Vec<Vec<f64>> = Vec::with_capacity(groups.len());
         let mut gap = 0.0f64;
         for (k, g) in groups.iter().enumerate() {
+            let mk = &models[k];
+            let mu_exc = mk.excess_partials(&final_x[k], t_k, p_pa);
+            let gs = crate::thermo::site_ideal_gradient(mk, &final_x[k], t_k);
             let mut neg: Vec<f64> = g
                 .iter()
                 .enumerate()
                 .map(|(ii, &j)| {
                     let dot: f64 = (0..m).map(|comp| a[comp][j] * final_mu[comp]).sum();
-                    let excess: f64 = w
-                        .get(k)
-                        .and_then(|row| row.get(ii))
-                        .map(|row| {
-                            row.iter()
-                                .enumerate()
-                                .take(final_x[k].len())
-                                .filter(|(jj, _)| *jj != ii)
-                                .map(|(jj, &wj)| wj * final_x[k][jj])
-                                .sum()
-                        })
-                        .unwrap_or(0.0);
-                    c[j] - dot + excess
+                    c[j] - dot + mu_exc[ii] + gs[ii]
                 })
                 .collect();
             let mmin = neg.iter().cloned().fold(f64::INFINITY, f64::min);
@@ -520,7 +603,7 @@ fn solve_with_x(
                     nx_all[k][ii] = (1.0 - step) * final_x[k][ii] + step * target[k][ii];
                 }
             }
-            rebuild(&mut cc, &mut cg, &nx_all, groups, a, c, m, rt);
+            rebuild(&mut cc, &mut cg, &nx_all, groups, a, c, models, m, t_k, p_pa);
             match solve_rows(&cc, &cg) {
                 Ok(fs) => {
                     final_x = nx_all;
@@ -553,15 +636,18 @@ fn solve_with_x(
     sol.col_g = cg;
     // Column generation: the true test of whether a locked-out solution
     // phase is wanted is the reduced cost of its optimally-mixed column,
-    // min over the simplex of sum_i x_i (c_i - a_i.mu) + RT sum x ln x, which
-    // in closed form is -RT ln sum_i exp(-(c_i - a_i.mu)/RT). If that is
+    // min over the simplex of sum_i x_i (c_i - a_i.mu) + Phi(x), where Phi
+    // is the site-ideal + van-Laar mixing term. With the asymmetric model
+    // there is no closed form, so the minimum is found by the same damped
+    // Boltzmann fixed point used in the inner loop. If the minimum is
     // negative, append the column with its optimal internal fractions and
     // re-solve the outer LP once.
     {
         let mut best = (0.0f64, 0usize);
         let mut best_x: Option<Vec<f64>> = None;
         for (k, g) in groups.iter().enumerate() {
-            let mut neg: Vec<f64> = g
+            let mk = &models[k];
+            let rc: Vec<f64> = g
                 .iter()
                 .enumerate()
                 .map(|(_, &j)| {
@@ -569,20 +655,50 @@ fn solve_with_x(
                     c[j] - dot
                 })
                 .collect();
-            let mmin = neg.iter().cloned().fold(f64::INFINITY, f64::min);
-            let mut z = 0.0;
-            for v in neg.iter_mut() {
-                *v = (-(*v - mmin) / rt).clamp(-60.0, 60.0).exp();
-                z += *v;
+            // damped fixed point x <- softmax(-(rc + dPhi/dx))
+            let mut xk = vec![1.0 / g.len() as f64; g.len()];
+            for _ in 0..200 {
+                let mu_exc = mk.excess_partials(&xk, t_k, p_pa);
+                let gs = crate::thermo::site_ideal_gradient(mk, &xk, t_k);
+                let mut neg: Vec<f64> = (0..g.len())
+                    .map(|ii| rc[ii] + mu_exc[ii] + gs[ii])
+                    .collect();
+                let mmin = neg.iter().cloned().fold(f64::INFINITY, f64::min);
+                let mut z = 0.0;
+                for v in neg.iter_mut() {
+                    *v = (-(*v - mmin) / rt).clamp(-60.0, 60.0).exp();
+                    z += *v;
+                }
+                for v in neg.iter_mut() {
+                    *v /= z;
+                }
+                let mut dx = 0.0f64;
+                for ii in 0..g.len() {
+                    let nx = 0.5 * xk[ii] + 0.5 * neg[ii];
+                    dx = dx.max((nx - xk[ii]).abs());
+                    xk[ii] = nx;
+                }
+                if dx < 1e-11 {
+                    break;
+                }
             }
-            for v in neg.iter_mut() {
-                *v /= z;
+            let mut gain = 0.0;
+            for (ii, &r) in rc.iter().enumerate() {
+                gain += xk[ii] * r;
             }
-            let gain = -rt * z.ln();
+            gain += mk.site_ideal_g(&xk, t_k);
+            gain += mk.excess_g(&xk, t_k, p_pa);
+            if std::env::var_os("STRATUM_DEBUG").is_some() {
+                eprintln!("[colgen] T={t_k:.1} group {k}: gain={gain:.1} rc_min={:.1}",
+                    rc.iter().cloned().fold(f64::INFINITY, f64::min));
+            }
             if gain < best.0 {
                 best = (gain, k);
-                best_x = Some(neg);
+                best_x = Some(xk);
             }
+        }
+        if std::env::var_os("STRATUM_DEBUG").is_some() {
+            eprintln!("[colgen] best gain={:.1} k={} will_add={}", best.0, best.1, best.0 < -1.0);
         }
         if let Some(xs) = best_x {
             if best.0 < -1.0 {
@@ -596,7 +712,9 @@ fn solve_with_x(
                     }
                     cost += xs[ii] * c[j];
                 }
-                cost += rt * xs.iter().map(|&v| v * v.ln()).sum::<f64>();
+                let mk = &models[k];
+                cost += mk.site_ideal_g(&xs, t_k);
+                cost += mk.excess_g(&xs, t_k, p_pa);
                 let mut aug_cc = sol.col_comp.clone();
                 let mut aug_cg = sol.col_g.clone();
                 aug_cc.push(col);
@@ -608,6 +726,14 @@ fn solve_with_x(
                     let obj = |amts: &[f64], cs: &[f64]| -> f64 {
                         amts.iter().enumerate().map(|(i, &v)| cs[i] * v).sum()
                     };
+                    if std::env::var_os("STRATUM_DEBUG").is_some() {
+                        let ncol = sol.amounts.len();
+                        eprintln!("[colgen-aug] T={t_k:.1} k={k} obj_aug={:.1} obj_cur={:.1} new_col_amt={:.6} aug_amt_last3={:?}",
+                            obj(&aug_sol.amounts, &aug_cg),
+                            obj(&sol.amounts, &aug_cg[..ncol]),
+                            aug_sol.amounts[ncol],
+                            &aug_sol.amounts[ncol.saturating_sub(3)..]);
+                    }
                     if obj(&aug_sol.amounts, &aug_cg) < obj(&sol.amounts, &aug_cg[..sol.amounts.len()]) - 1e-9
                     {
                         let mut aug_x = sol.x.clone();
@@ -668,6 +794,10 @@ fn solve_with_x(
             };
             let o_aug = obj(&aug_sol.amounts, &aug_cg);
             let o_cur = obj(&sol.amounts, &aug_cg[..sol.amounts.len()]);
+            if std::env::var_os("STRATUM_DEBUG").is_some() {
+                eprintln!("[endmem-aug] T={t_k:.1} o_aug={o_aug:.1} o_cur={o_cur:.1} keep={}",
+                    o_aug.is_finite() && o_aug < o_cur - 1e-9);
+            }
             if o_aug.is_finite() && o_aug < o_cur - 1e-9 {
                 sol.amounts = aug_sol.amounts.clone();
                 sol.mu = aug_sol.mu.clone();
@@ -677,6 +807,11 @@ fn solve_with_x(
                 sol.col_group = aug_grp;
             }
         }
+    }
+    if std::env::var_os("STRATUM_DEBUG").is_some() {
+        eprintln!("[final] T={t_k:.1} cols={:?} amounts={:?}",
+            sol.col_group,
+            sol.amounts.iter().map(|v| (v * 1e4).round() / 1e4).collect::<Vec<f64>>());
     }
     Ok(sol)
 }
@@ -713,6 +848,23 @@ pub fn balance_residual_solv(sol: &SolvSolution, b: &[f64]) -> f64 {
 mod mixing_tests {
     use super::*;
 
+    /// Neutral model: identity site occupancies and unit multiplicities
+    /// reduce the site-ideal term exactly to RT sum x ln x, and the
+    /// interaction parameters vanish — i.e. v0.3 ideal mixing.
+    fn neutral_model(n: usize) -> crate::thermo::SolutionModel {
+        let jag = || (0..n.saturating_sub(1)).map(|i| vec![0.0f64; n - 1 - i]).collect();
+        crate::thermo::SolutionModel {
+            alphas: vec![1.0; n],
+            we: jag(),
+            ws: jag(),
+            wv: jag(),
+            nocc: (0..n)
+                .map(|i| (0..n).map(|j| if i == j { 1.0 } else { 0.0 }).collect())
+                .collect(),
+            mult: vec![vec![1.0; n]; n],
+        }
+    }
+
     #[test]
     fn ideal_mixing_stabilizes_a_member_the_pure_lp_excludes() {
         // Two components, three endmembers; endmembers 1 and 2 form a
@@ -722,9 +874,10 @@ mod mixing_tests {
         let b = vec![1.0, 0.5];
         let c = vec![0.0, 100.0, 90.0];
         let groups = vec![vec![1, 2]];
+        let models = vec![neutral_model(2)];
         let pure = minimize(&a, &b, &c).unwrap();
         assert!(pure.amounts[1] < 1e-9, "sanity: pure LP excludes e1");
-        let sol = minimize_solutions(&a, &b, &c, &groups, &[], 100.0).unwrap();
+        let sol = minimize_solutions(&a, &b, &c, &groups, &models, 100.0, 1e5, None).unwrap();
         assert!(
             sol.x[0][1] > 0.05,
             "expected internal mixing, got x={:?}",
@@ -739,7 +892,7 @@ mod mixing_tests {
         let b = vec![0.5, 0.5];
         let c = vec![100.0, 200.0, 150.0];
         let s1 = minimize(&a, &b, &c).unwrap();
-        let s2 = minimize_solutions(&a, &b, &c, &[], &[], 1000.0).unwrap();
+        let s2 = minimize_solutions(&a, &b, &c, &[], &[], 1000.0, 1e5, None).unwrap();
         assert_eq!(s1.amounts, s2.amounts);
         assert!(s2.x.is_empty());
     }

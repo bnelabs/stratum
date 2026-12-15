@@ -35,7 +35,7 @@ pub fn study() -> StudyDoc {
     StudyDoc {
         format: STUDY_FORMAT.into(),
         title: "From map to mineral: a coupled seismicity–equilibrium study of Etna and Nevado de Toluca".into(),
-        abstract_text: "This study combines live USGS seismicity, a bundled Holocene volcano catalogue and plate-boundary geometry on a single map panel, and couples them to two whole-rock Gibbs equilibrium paths: the published Nevado de Toluca XRF assay (Cai et al., 2016) and a hydrous basaltic bulk melted from 800 to 1300 C at 5 kbar with ideal-mixing solid solutions (plagioclase, clinopyroxene, olivine, garnet, melt). Every number below is traceable to a pinned computation receipt in the study bundle.".into(),
+        abstract_text: "This study combines live USGS seismicity, a bundled Holocene volcano catalogue and plate-boundary geometry on a single map panel, and couples them to two whole-rock Gibbs equilibrium paths: the published Nevado de Toluca XRF assay (Cai et al., 2016) and a hydrous basaltic bulk melted from 800 to 1300 C at 5 kbar with asymmetric van-Laar solution models and a real silicate-liquid activity model (plagioclase, clinopyroxene, olivine, garnet, biotite, melt). Every number below is traceable to a pinned computation receipt in the study bundle.".into(),
         authors: vec!["stratum demonstration harness".into()],
         layers: vec![
             LayerSpec {
