@@ -15,6 +15,7 @@ const PALETTE: [[u8; 3]; 8] = [
     [200, 200, 200],
 ];
 
+#[allow(dead_code)]
 pub struct PackedLayer {
     pub id: String,
     pub title: String,

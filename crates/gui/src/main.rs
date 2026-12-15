@@ -11,6 +11,7 @@ use egui::{Color32, ColorImage, Pos2, Rect, Vec2};
 use serde_json::Value;
 
 #[derive(Clone)]
+#[allow(dead_code)]
 struct GuiLayer {
     id: String,
     title: String,
@@ -299,7 +300,7 @@ impl eframe::App for App {
                     for pair in trace.windows(2) {
                         painter.line_segment(
                             [proj(pair[0].1, pair[0].0), proj(pair[1].1, pair[1].0)],
-                            egui::Stroke::new(1.2, layer.color),
+                            egui::Stroke::new(1.2_f32, layer.color),
                         );
                     }
                 }

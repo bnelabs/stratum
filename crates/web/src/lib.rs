@@ -30,7 +30,8 @@ struct State {
 static mut STATE: Option<State> = None;
 
 fn state() -> Option<&'static mut State> {
-    unsafe { STATE.as_mut() }
+    // addr_of_mut keeps the mutable-static reference within the borrow rules
+    unsafe { Option::as_mut(&mut *std::ptr::addr_of_mut!(STATE)) }
 }
 
 #[wasm_bindgen]
@@ -249,7 +250,7 @@ pub fn draw(canvas: &HtmlCanvasElement) -> Result<(), JsValue> {
     ctx.begin_path();
     ctx.set_stroke_style_str("rgba(255,255,255,0.14)");
     ctx.set_line_width(0.5);
-    let mut lon = (-180.0f64);
+    let mut lon = -180.0f64;
     while lon <= 180.0 {
         let x = lon_to_px(lon, s, w);
         if x >= 0.0 && x <= w {
@@ -258,7 +259,7 @@ pub fn draw(canvas: &HtmlCanvasElement) -> Result<(), JsValue> {
         }
         lon += 10.0;
     }
-    let mut lat = (-80.0f64);
+    let mut lat = -80.0f64;
     while lat <= 80.0 {
         let y = lat_to_px(lat, s, h);
         if y >= 0.0 && y <= h {
@@ -299,9 +300,11 @@ pub fn draw(canvas: &HtmlCanvasElement) -> Result<(), JsValue> {
     }
 
     // title + scale note
+    #[allow(deprecated)]
     ctx.set_fill_style(&JsValue::from_str("rgba(255,255,255,0.85)"));
     ctx.set_font("13px sans-serif");
     ctx.fill_text(&s.title, 10.0, 18.0)?;
+    #[allow(deprecated)]
     ctx.set_fill_style(&JsValue::from_str("rgba(255,255,255,0.5)"));
     ctx.set_font("11px sans-serif");
     ctx.fill_text(

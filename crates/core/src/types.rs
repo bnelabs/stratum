@@ -24,6 +24,15 @@ pub struct StudyDoc {
 pub enum LayerSource {
     Bundled { name: String },
     Live { url: String, format: String },
+    /// Cloud-Optimized GeoTIFF read by range requests and stretched to a
+    /// greyscale backdrop (Copernicus DEM and friends).
+    CogDem {
+        west: f64,
+        south: f64,
+        east: f64,
+        north: f64,
+        url: String,
+    },
     /// Terrarium elevation tiles resampled to a hillshaded raster backdrop.
     Terrarium {
         west: f64,

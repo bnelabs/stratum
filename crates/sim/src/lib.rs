@@ -31,7 +31,6 @@ fn run_whole_rock_pt(assay: &WholeRockAssay, path: &PtPath) -> Result<Value, Str
     let matrix = thermo::composition_matrix();
     let groups = thermo::solution_groups();
     let pure = thermo::pure_columns();
-    let melt_col = pure.len() + groups.len() - 1;
     let mut rows = Vec::new();
     let mut worst_residual = 0.0f64;
     for i in 0..path.steps {
@@ -48,7 +47,7 @@ fn run_whole_rock_pt(assay: &WholeRockAssay, path: &PtPath) -> Result<Value, Str
         let t_kelvin = t + 273.15;
         let c = thermo::gibbs_at(t_kelvin, p * 1e8);
         let sol =
-            stratum_core::solver::minimize_solutions(&matrix, &bulk, &c, &groups, t_kelvin)?;
+            stratum_core::solver::minimize_solutions(&matrix, &bulk, &c, &groups, &stratum_core::thermo::solution_interactions(), t_kelvin)?;
         let residual = stratum_core::solver::balance_residual_solv(&sol, &bulk);
         worst_residual = worst_residual.max(residual);
         let phases: Vec<Value> = stratum_core::thermo::phase_report(&sol)
@@ -58,12 +57,18 @@ fn run_whole_rock_pt(assay: &WholeRockAssay, path: &PtPath) -> Result<Value, Str
         // derived quantities for figures: melt mass per 100 g rock (column
         // composition x its molar mass) and the anorthite fraction of the
         // plagioclase solution (null when no plagioclase)
-        let melt_comp: f64 = sol.col_comp[melt_col]
-            .iter()
-            .enumerate()
-            .map(|(i, &v)| v * stratum_core::thermo::MOLAR_MASS[i])
-            .sum();
-        let melt_wt: f64 = sol.amounts[melt_col] * melt_comp;
+        let melt_idx = (groups.len() - 1) as i64;
+        let mut melt_wt = 0.0f64;
+        for (ci, &g) in sol.col_group.iter().enumerate() {
+            if g == melt_idx && sol.amounts[ci] > 0.0 {
+                let mm: f64 = sol.col_comp[ci]
+                    .iter()
+                    .enumerate()
+                    .map(|(i, &v)| v * stratum_core::thermo::MOLAR_MASS[i])
+                    .sum();
+                melt_wt += sol.amounts[ci] * mm;
+            }
+        }
         let pl_amt = sol.amounts[pure.len()];
         let an_pct = if pl_amt > 1e-9 {
             json!(100.0 * sol.x[0][1])
@@ -130,7 +135,8 @@ pub fn run_study(doc: &StudyDoc, out_dir: &Path) -> Result<Bundle, String> {
             std::fs::write(&raster_path, &data.raster_png).map_err(|e| e.to_string())?;
             let bbox = match &spec.source {
                 stratum_core::types::LayerSource::Terrarium { west, south, east, north, .. }
-                | stratum_core::types::LayerSource::GibsImagery { west, south, east, north, .. } => {
+                | stratum_core::types::LayerSource::GibsImagery { west, south, east, north, .. }
+                | stratum_core::types::LayerSource::CogDem { west, south, east, north, .. } => {
                     Some((*west, *south, *east, *north))
                 }
                 _ => None,

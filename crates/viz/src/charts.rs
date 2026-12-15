@@ -53,7 +53,7 @@ pub fn line_chart(
         }
         for (i, e) in s.errors.iter().enumerate() {
             if let Some((minus, plus)) = e {
-                if let Some(&(x, y)) = s.points.get(i) {
+                if let Some(&(_, y)) = s.points.get(i) {
                     ymin = ymin.min(y - minus);
                     ymax = ymax.max(y + plus);
                 }
@@ -99,7 +99,7 @@ pub fn line_chart(
         let color = crate::color(s.color_index);
         let pts: Vec<(f64, f64)> = s.points.iter().map(|&(x, y)| (sx(x), sy(y))).collect();
         svg.polyline(&pts, color, 2.0);
-        for (i, &(x, y)) in s.points.iter().enumerate() {
+        for (i, &(_, y)) in s.points.iter().enumerate() {
             let (cx, cy) = pts[i];
             svg.circle(cx, cy, 2.5, color, 1.0);
             if let Some((minus, plus)) = s.errors[i] {

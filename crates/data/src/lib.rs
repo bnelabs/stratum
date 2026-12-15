@@ -6,8 +6,12 @@
 //! - `Live` sources are fetched over HTTPS and cached under a SHA-256 pin,
 //!   so a study replays offline and every layer carries provenance.
 
+pub mod cog;
+pub mod deflate;
+pub mod eonet;
 pub mod gibs;
 pub mod live;
+pub mod stac;
 pub mod terrain;
 
 use serde::{Deserialize, Serialize};
@@ -130,6 +134,26 @@ pub fn load_layer(spec: &stratum_core::types::LayerSpec) -> Result<LayerData, St
         LayerSource::Live { url, format } => {
             let mut data = if format.starts_with("macrostrat") {
                 live::parse_macrostrat(url)?
+            } else if format.starts_with("eonet") {
+                let events = eonet::fetch_volcano_events(url)?;
+                let points = events
+                    .into_iter()
+                    .map(|e| crate::Point {
+                        lat: e.lat,
+                        lon: e.lon,
+                        label: format!("{} ({})", e.title, e.date),
+                        magnitude: None,
+                    })
+                    .collect();
+                crate::LayerData {
+                    layer_id: spec.id.clone(),
+                    title: spec.title.clone(),
+                    citation: spec.citation.clone(),
+                    sha256: stratum_core::receipt::sha256_hex(url.as_bytes()),
+                    points,
+                    polylines: Vec::new(),
+                    raster_png: Vec::new(),
+                }
             } else {
                 let bytes = live::fetch_cached(url)?;
                 live::parse_geojson(&bytes)?
@@ -153,6 +177,29 @@ pub fn load_layer(spec: &stratum_core::types::LayerSpec) -> Result<LayerData, St
                 layer_id: spec.id.clone(),
                 title: spec.title.clone(),
                 citation: spec.citation.clone(),
+                sha256,
+                points: Vec::new(),
+                polylines: Vec::new(),
+                raster_png: png,
+            })
+        }
+        LayerSource::CogDem {
+            west,
+            south,
+            east,
+            north,
+            url,
+        } => {
+            let (png, min, max) =
+                cog::build_png(url, *west, *south, *east, *north, 96)?;
+            let sha256 = stratum_core::receipt::sha256_hex(&png);
+            Ok(LayerData {
+                layer_id: spec.id.clone(),
+                title: spec.title.clone(),
+                citation: format!(
+                    "{} (elevation {:.0}..{:.0} m, Copernicus DEM GLO-30 COG)",
+                    spec.citation, min, max
+                ),
                 sha256,
                 points: Vec::new(),
                 polylines: Vec::new(),

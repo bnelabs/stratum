@@ -4,6 +4,33 @@
 
 use stratum_core::types::*;
 
+/// Resolve the newest Sentinel-2 L2A red-band (B04) cloud-optimized GeoTIFF
+/// over the Etna bbox through the Element 84 Earth Search STAC API, falling
+/// back to a pinned URL if the search is unreachable.
+fn sentinel_b04_href() -> String {
+    const FALLBACK: &str = "https://sentinel-cogs.s3.us-west-2.amazonaws.com/sentinel-s2-l2a-cogs/33/S/VB/2026/12/S2C_33SVB_20261214_0_L2A/B04.tif";
+    match stratum_data::stac::search(
+        stratum_data::stac::DEFAULT_ENDPOINT,
+        14.5,
+        37.5,
+        15.2,
+        38.0,
+        Some("sentinel-2-c1-l2a"),
+        3,
+    ) {
+        Ok(items) => items
+            .iter()
+            .find_map(|it| {
+                it.assets
+                    .iter()
+                    .find(|(k, _)| k == "B04" || k == "red")
+                    .map(|(_, href)| href.clone())
+            })
+            .unwrap_or_else(|| FALLBACK.to_string()),
+        Err(_) => FALLBACK.to_string(),
+    }
+}
+
 pub fn study() -> StudyDoc {
     StudyDoc {
         format: STUDY_FORMAT.into(),
@@ -47,6 +74,27 @@ pub fn study() -> StudyDoc {
                     zoom: 6,
                 },
                 citation: "Mapzen/AWS elevation-tiles-prod Terrarium DEM (public S3, zoom 6)".into(),
+            },
+            LayerSpec {
+                id: "cog-s2-etna".into(),
+                title: "Sentinel-2 red band via COG range reads".into(),
+                source: LayerSource::CogDem {
+                    west: 14.5,
+                    south: 37.5,
+                    east: 15.2,
+                    north: 38.0,
+                    url: sentinel_b04_href(),
+                },
+                citation: "Copernicus Sentinel-2 L2A (EU/ESA) cloud-optimized GeoTIFF: the STAC item for the study bbox is resolved live through Element 84 Earth Search, then the B04 band is read over HTTPS range requests (no full download)".into(),
+            },
+            LayerSpec {
+                id: "eonet-volcanoes".into(),
+                title: "open volcano events (NASA EONET)".into(),
+                source: LayerSource::Live {
+                    url: "https://eonet.gsfc.nasa.gov/api/v3/events?category=volcanoes&status=open&limit=250".into(),
+                    format: "eonet".into(),
+                },
+                citation: "NASA EONET v3 open-event feed (volcano category), fetched live and cached".into(),
             },
             LayerSpec {
                 id: "etna-seismicity".into(),
@@ -133,6 +181,16 @@ pub fn study() -> StudyDoc {
                 layers: vec!["etna-seismicity".into()],
                 backdrop: Some("gibs-truecolor".into()),
             },
+            FigureSpec::MapPanel {
+                id: "fig-cog".into(),
+                title: "Sentinel-2 COG backdrop with live seismicity and open EONET volcano events".into(),
+                west: 14.2,
+                south: 37.3,
+                east: 15.4,
+                north: 38.2,
+                layers: vec!["etna-seismicity".into(), "eonet-volcanoes".into()],
+                backdrop: Some("cog-s2-etna".into()),
+            },
             FigureSpec::LineChart {
                 id: "fig-phases".into(),
                 title: "Toluca whole-rock: stable phase amounts along the path".into(),
@@ -140,12 +198,12 @@ pub fn study() -> StudyDoc {
                 y_label: "moles per 100 g rock".into(),
                 from: "toluca-pt".into(),
                 series: vec![
-                    "phase:plagioclase".into(),
+                    "phase:feldspar".into(),
                     "phase:clinopyroxene".into(),
                     "phase:quartz".into(),
-                    "phase:muscovite".into(),
-                    "phase:sanidine".into(),
-                    "phase:kyanite".into(),
+                    "phase:sillimanite".into(),
+                    "phase:garnet".into(),
+                    "phase:biotite".into(),
                 ],
             },
             FigureSpec::LineChart {

@@ -64,9 +64,9 @@ pub fn build(req: &TerrainRequest) -> Result<Vec<u8>, String> {
     let mut elev = vec![0f64; nw * ne];
     let mut batch: Vec<(f64, f64)> = Vec::new();
     let mut batch_base = 0usize;
-    let mut flush = |batch: &mut Vec<(f64, f64)>,
+    let flush = |batch: &mut Vec<(f64, f64)>,
                      elev: &mut Vec<f64>,
-                     nw: usize,
+                     _nw: usize,
                      batch_base: usize|
      -> Result<(), String> {
         if batch.is_empty() {

@@ -1,4 +1,4 @@
-# stratum viewers (v0.2)
+# stratum viewers (v0.2, unchanged interface in v0.3)
 
 Three ways to look at a study bundle, all fed by the same layer JSON that the
 paper and the MCP server consume. Nothing re-derives data: viewers only render
@@ -57,7 +57,10 @@ stratum globe out/<bundle> --out globe.png --lon 15 --lat 38 --size 720 \
   northwest light, Bresenham polylines and disk points for the front
   hemisphere. Output is a PNG, so it is verifiable on a machine with no GPU
   and no display — which is exactly where v0.2 is built.
-- `--raster` wraps a bundle raster (SRTM/MODIS) around the sphere.
+- `--raster` wraps a bundle raster (SRTM/MODIS/Sentinel-2 COG window) around
+  the sphere. In v0.3 the bundle can additionally carry a Sentinel-2 COG
+  window as a raster backdrop; the viewers need no changes because a raster
+  is always just `{png, bbox}` in the bundle.
 
 ## Design note: why a software globe instead of a GPU globe
 

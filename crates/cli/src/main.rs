@@ -23,6 +23,10 @@ usage:
   stratum globe DIR --out GLOBE.png [--lon L --lat P --size N --raster ID]
                                      software-render an orthographic globe
   stratum serve DIR [--web DIR] [--port P]  serve the wasm viewer
+  stratum stac W S E N [--collection C] [--limit N] [--endpoint URL]
+                                     search a public STAC API for items
+  stratum cog --url URL --west W --south S --east E --north N
+                [--grid N] [--out DIR]   read a COG/GeoTIFF window to DIR/cog.png
 "
     );
     std::process::exit(2);
@@ -46,6 +50,15 @@ fn run() -> Result<(), String> {
     let mut raster_id: Option<String> = None;
     let mut port = 8622u16;
     let mut web_dir: Option<PathBuf> = None;
+    let mut west = 0.0f64;
+    let mut south = 0.0f64;
+    let mut east = 0.0f64;
+    let mut north = 0.0f64;
+    let mut url: Option<String> = None;
+    let mut grid = 96usize;
+    let mut collection: Option<String> = None;
+    let mut endpoint: Option<String> = None;
+    let mut limit = 10u32;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -81,6 +94,42 @@ fn run() -> Result<(), String> {
                 i += 1;
                 web_dir = args.get(i).map(PathBuf::from);
             }
+            "--west" => {
+                i += 1;
+                west = args.get(i).and_then(|v| v.parse().ok()).unwrap_or(0.0);
+            }
+            "--south" => {
+                i += 1;
+                south = args.get(i).and_then(|v| v.parse().ok()).unwrap_or(0.0);
+            }
+            "--east" => {
+                i += 1;
+                east = args.get(i).and_then(|v| v.parse().ok()).unwrap_or(0.0);
+            }
+            "--north" => {
+                i += 1;
+                north = args.get(i).and_then(|v| v.parse().ok()).unwrap_or(0.0);
+            }
+            "--url" => {
+                i += 1;
+                url = args.get(i).cloned();
+            }
+            "--grid" => {
+                i += 1;
+                grid = args.get(i).and_then(|v| v.parse().ok()).unwrap_or(96);
+            }
+            "--collection" => {
+                i += 1;
+                collection = args.get(i).cloned();
+            }
+            "--endpoint" => {
+                i += 1;
+                endpoint = args.get(i).cloned();
+            }
+            "--limit" => {
+                i += 1;
+                limit = args.get(i).and_then(|v| v.parse().ok()).unwrap_or(10);
+            }
             other => positional.push(other.to_string()),
         }
         i += 1;
@@ -111,6 +160,67 @@ fn run() -> Result<(), String> {
                 .ok_or_else(|| "paper needs a bundle directory".to_string())?;
             stratum_paper::compile_from_bundle(std::path::Path::new(dir), &out)
                 .map(|p| format!("wrote {}", p.display()))
+        }
+        "stac" => {
+            let w: f64 = positional
+                .get(1)
+                .and_then(|v| v.parse().ok())
+                .ok_or_else(|| "stac needs <west> <south> <east> <north>".to_string())?;
+            let s: f64 = positional
+                .get(2)
+                .and_then(|v| v.parse().ok())
+                .ok_or_else(|| "stac needs <west> <south> <east> <north>".to_string())?;
+            let e: f64 = positional
+                .get(3)
+                .and_then(|v| v.parse().ok())
+                .ok_or_else(|| "stac needs <west> <south> <east> <north>".to_string())?;
+            let n: f64 = positional
+                .get(4)
+                .and_then(|v| v.parse().ok())
+                .ok_or_else(|| "stac needs <west> <south> <east> <north>".to_string())?;
+            let ep = endpoint
+                .clone()
+                .unwrap_or_else(|| stratum_data::stac::DEFAULT_ENDPOINT.to_string());
+            let items = stratum_data::stac::search(
+                &ep,
+                w,
+                s,
+                e,
+                n,
+                collection.as_deref(),
+                limit,
+            )?;
+            let mut lines = vec![format!("{} STAC items", items.len())];
+            for it in &items {
+                lines.push(format!(
+                    "{}  {}  {:?}  {}",
+                    it.datetime
+                        .as_deref()
+                        .unwrap_or("?"),
+                    it.collection,
+                    it.bbox,
+                    it.href
+                ));
+            }
+            Ok(lines.join("\n"))
+        }
+        "cog" => {
+            let url = url.clone().ok_or_else(|| "cog needs --url".to_string())?;
+            let (png, min, max) =
+                stratum_data::cog::build_png(&url, west, south, east, north, grid)?;
+            let path = out.join("cog.png");
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            }
+            std::fs::write(&path, &png).map_err(|e| e.to_string())?;
+            Ok(format!(
+                "wrote {} ({}x{}, elevation {:.0}..{:.0})",
+                path.display(),
+                grid,
+                grid,
+                min,
+                max
+            ))
         }
         "digest" => {
             let path = positional
