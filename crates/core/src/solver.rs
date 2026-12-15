@@ -72,6 +72,133 @@ fn active_rows(a: &[Vec<f64>], active: &[usize]) -> Vec<Vec<f64>> {
         .collect()
 }
 
+/// Binomial coefficient C(n, k).
+fn binom(n: usize, k: usize) -> usize {
+    if k == 0 {
+        return 1;
+    }
+    if k > n {
+        return 0;
+    }
+    let k = k.min(n - k);
+    let mut r = 1usize;
+    for i in 1..=k {
+        r = r * (n - k + i) / i;
+    }
+    r
+}
+
+/// The r-th (0-based, lexicographic) m-subset of {0, .., n-1}, via the
+/// combinatorial number system: the number of m-combinations whose smallest
+/// element is exactly s is C(n-1-s, m-1).
+fn unrank_comb(n: usize, m: usize, mut r: usize) -> Vec<usize> {
+    let mut res = Vec::with_capacity(m);
+    let mut start = 0usize;
+    let mut rem = m;
+    while rem > 0 {
+        let mut s = start;
+        loop {
+            let cnt = binom(n - 1 - s, rem - 1);
+            if r < cnt {
+                break;
+            }
+            r -= cnt;
+            s += 1;
+        }
+        res.push(s);
+        start = s + 1;
+        rem -= 1;
+    }
+    res
+}
+
+/// Advance the lexicographic m-subset `idx` to its successor; false once the
+/// last subset (n-m, .., n-1) has been reached.
+fn next_combination(idx: &mut [usize], n: usize) -> bool {
+    let m = idx.len();
+    let mut i = m;
+    loop {
+        if i == 0 {
+            return false;
+        }
+        i -= 1;
+        if idx[i] < n - m + i {
+            idx[i] += 1;
+            for k in i + 1..m {
+                idx[k] = idx[k - 1] + 1;
+            }
+            return true;
+        }
+    }
+}
+
+/// Evaluate one basis: primal and dual feasibility, then the objective.
+/// None when the basis is infeasible (singular, negative amount, or a
+/// negative reduced cost beyond the relative tolerance).
+fn eval_basis(
+    a: &[Vec<f64>],
+    b: &[f64],
+    c: &[f64],
+    m: usize,
+    idx: &[usize],
+    rtol: f64,
+) -> Option<(f64, Solution)> {
+    let n = c.len();
+    let rows = active_rows(a, idx);
+    let amounts = solve_square(&rows, b)?;
+    // primal tolerance scales with the bulk: an exactly-reproducing basis can
+    // need a zero-amount phase at -1e-4 mol after any perturbation of the
+    // columns, and a 1e-9 absolute tolerance rejects every vertex of a
+    // degenerate assemblage
+    let ptol = 1e-6 * b.iter().fold(0.0f64, |acc, v| acc.max(*v));
+    if !amounts.iter().all(|&v| v >= -ptol) {
+        return None;
+    }
+    // dual feasibility: mu from rows^T mu = c_active
+    let mut transpose = vec![vec![0.0; m]; m];
+    for (i, row) in rows.iter().enumerate() {
+        for (k, &v) in row.iter().enumerate() {
+            transpose[k][i] = v;
+        }
+    }
+    let c_active: Vec<f64> = idx.iter().map(|&j| c[j]).collect();
+    let mu = solve_square(&transpose, &c_active)?;
+    for j in 0..n {
+        let mut dot = 0.0;
+        for comp in 0..m {
+            dot += a[comp][j] * mu[comp];
+        }
+        // NaN reduced costs must count as infeasible, not silently pass
+        if !((c[j] - dot) >= -rtol) {
+            return None;
+        }
+    }
+    let objective: f64 = idx.iter().enumerate().map(|(i, &j)| c[j] * amounts[i]).sum();
+    if !objective.is_finite() {
+        return None;
+    }
+    let mut final_amounts = vec![0.0; n];
+    for (i, &j) in idx.iter().enumerate() {
+        final_amounts[j] = amounts[i].max(0.0);
+    }
+    Some((
+        objective,
+        Solution {
+            amounts: final_amounts,
+            mu,
+            active: idx.to_vec(),
+            iterations: 0,
+        },
+    ))
+}
+
+/// Exact Gibbs minimisation by enumeration of every basic feasible solution
+/// of the chemical-potential dual, parallelised over the lexicographic rank
+/// space of the m-subsets (std::thread, no new deps). With the T3 component
+/// basis the endmember count makes C(n, m) large (hundreds of millions), so
+/// the enumeration is split across available cores; each thread un-ranks its
+/// starting subset and walks its own rank range, and the per-thread bests are
+/// merged with the same strict-improvement tolerance as the sequential scan.
 pub fn minimize(a: &[Vec<f64>], b: &[f64], c: &[f64]) -> Result<Solution, String> {
     let m = b.len();
     let n = c.len();
@@ -86,98 +213,64 @@ pub fn minimize(a: &[Vec<f64>], b: &[f64], c: &[f64]) -> Result<Solution, String
     // rounding noise, so dual feasibility uses a relative tolerance.
     let rtol = 1e-6 * c.iter().fold(0.0f64, |acc, v| acc.max(v.abs()));
 
+    let total = binom(n, m);
+    let avail = std::thread::available_parallelism()
+        .map(|x| x.get())
+        .unwrap_or(1);
+    let nthreads = avail.min(total).max(1);
+
     let mut best: Option<(f64, Solution)> = None;
-    let mut idx: Vec<usize> = (0..m).collect();
-    let mut iterations = 0usize;
-    let last: Vec<usize> = (n - m..n).collect();
-
-    loop {
-        iterations += 1;
-        let rows = active_rows(a, &idx); // (body processes idx; see break below)
-        if let Some(amounts) = solve_square(&rows, b) {
-            // primal tolerance scales with the bulk: an exactly-reproducing
-            // basis can need a zero-amount phase at -1e-4 mol after any
-            // perturbation of the columns, and a 1e-9 absolute tolerance
-            // rejects every vertex of a degenerate assemblage
-            let ptol = 1e-6 * b.iter().fold(0.0f64, |acc, v| acc.max(*v));
-            if amounts.iter().all(|&v| v >= -ptol) {
-                // dual feasibility: mu from rows^T mu = c_active
-                let mut transpose = vec![vec![0.0; m]; m];
-                for (i, row) in rows.iter().enumerate() {
-                    for (k, &v) in row.iter().enumerate() {
-                        transpose[k][i] = v;
-                    }
-                }
-                let c_active: Vec<f64> = idx.iter().map(|&j| c[j]).collect();
-                if let Some(mu) = solve_square(&transpose, &c_active) {
-                    let mut feasible = true;
-                    for j in 0..n {
-                        let mut dot = 0.0;
-                        for comp in 0..m {
-                            dot += a[comp][j] * mu[comp];
-                        }
-                        // NaN reduced costs must count as infeasible, not
-                        // silently pass the comparison
-                        if !((c[j] - dot) >= -rtol) {
-                            feasible = false;
-                            break;
-                        }
-                    }
-                    if feasible {
-                        let objective: f64 = idx
-                            .iter()
-                            .enumerate()
-                            .map(|(i, &j)| c[j] * amounts[i])
-                            .sum();
-                        let better = objective.is_finite()
-                            && best
-                                .as_ref()
-                                .map(|(obj, _)| objective < *obj - 1e-9 * obj.abs() - 1e-9)
-                                .unwrap_or(true);
+    std::thread::scope(|scope| {
+        let mut handles = Vec::with_capacity(nthreads);
+        for t in 0..nthreads {
+            let lo = total * t / nthreads;
+            let hi = total * (t + 1) / nthreads;
+            if lo >= hi {
+                continue;
+            }
+            handles.push(scope.spawn(move || {
+                let mut local: Option<(f64, Solution)> = None;
+                let mut idx = unrank_comb(n, m, lo);
+                let mut rank = lo;
+                loop {
+                    if let Some(cand) = eval_basis(a, b, c, m, &idx, rtol) {
+                        let better = local
+                            .as_ref()
+                            .map(|(o, _)| cand.0 < o - 1e-9 * o.abs() - 1e-9)
+                            .unwrap_or(true);
                         if better {
-                            let mut final_amounts = vec![0.0; n];
-                            for (i, &j) in idx.iter().enumerate() {
-                                final_amounts[j] = amounts[i].max(0.0);
-                            }
-                            best = Some((
-                                objective,
-                                Solution {
-                                    amounts: final_amounts,
-                                    mu,
-                                    active: idx.clone(),
-                                    iterations,
-                                },
-                            ));
+                            local = Some(cand);
                         }
                     }
+                    rank += 1;
+                    if rank >= hi {
+                        break;
+                    }
+                    if !next_combination(&mut idx, n) {
+                        break;
+                    }
+                }
+                local
+            }));
+        }
+        for h in handles {
+            if let Some((obj, mut sol)) = h.join().expect("enumeration thread panicked") {
+                sol.iterations = total;
+                let better = best
+                    .as_ref()
+                    .map(|(o, _)| obj < o - 1e-9 * o.abs() - 1e-9)
+                    .unwrap_or(true);
+                if better {
+                    best = Some((obj, sol));
                 }
             }
         }
+    });
 
-        if idx == last {
-            break;
-        }
-
-        // advance to the next M-subset
-        let mut i = m;
-        loop {
-            if i == 0 {
-                break;
-            }
-            i -= 1;
-            if idx[i] < n - m + i {
-                idx[i] += 1;
-                for k in i + 1..m {
-                    idx[k] = idx[k - 1] + 1;
-                }
-                break;
-            }
-        }
-    }
-
-    let (_, sol) = best.ok_or_else(|| {
+    let (_, mut sol) = best.ok_or_else(|| {
         "no feasible basic solution: bulk composition outside the endmember cone".to_string()
     })?;
+    sol.iterations = total;
     Ok(sol)
 }
 
@@ -260,12 +353,12 @@ pub fn minimize_solutions(
         .collect();
     let (mut best_sol, best_obj) = match x_seed {
         Some(seed) if !groups.is_empty() => {
-            let s = solve_with_x(a, b, c, groups, models, t_k, p_pa, seed)?;
+            let s = solve_with_x(a, b, c, groups, models, t_k, p_pa, seed, false)?;
             let o = obj(&s);
             (s, o)
         }
         _ => {
-            let s1 = solve_with_x(a, b, c, groups, models, t_k, p_pa, &uniform)?;
+            let s1 = solve_with_x(a, b, c, groups, models, t_k, p_pa, &uniform, false)?;
             if groups.is_empty() {
                 return Ok(s1);
             }
@@ -283,7 +376,7 @@ pub fn minimize_solutions(
             for (ii, v) in x2[best.1].iter_mut().enumerate() {
                 *v = if ii == best.2 { 1.0 } else { 1e-9 };
             }
-            let s2 = match solve_with_x(a, b, c, groups, models, t_k, p_pa, &x2) {
+            let s2 = match solve_with_x(a, b, c, groups, models, t_k, p_pa, &x2, false) {
                 Ok(s) => s,
                 Err(_) => s1.clone(),
             };
@@ -313,9 +406,11 @@ pub fn minimize_solutions(
     let has_crutch = |sol: &SolvSolution| -> bool {
         for (ci, &g) in sol.col_group.iter().enumerate() {
             // only a *significant* solution column counts: tiny legitimate
-            // solution amounts (trace biotite etc.) would otherwise fire the
-            // expensive full-LP reseed at nearly every P-T point
-            if g < 0 || sol.amounts[ci] <= 1e-2 {
+            // solution amounts (trace biotite etc.) and the T3 mixing-stabilised
+            // melt sliver (< 0.08 mol, tolerated below the solidus) would
+            // otherwise fire the expensive full-LP reseed at nearly every
+            // P-T point without improving the objective
+            if g < 0 || sol.amounts[ci] <= 0.08 {
                 continue;
             }
             let all_unwanted = groups[g as usize].iter().all(|&j| {
@@ -344,7 +439,7 @@ pub fn minimize_solutions(
                     x3[k] = g.iter().map(|&j| (fb.amounts[j] / total).max(1e-9)).collect();
                 }
             }
-            if let Ok(s3) = solve_with_x(a, b, c, groups, models, t_k, p_pa, &x3) {
+            if let Ok(s3) = solve_with_x(a, b, c, groups, models, t_k, p_pa, &x3, true) {
                 if std::env::var_os("STRATUM_DEBUG").is_some() {
                     eprintln!("[ms]   s3 obj={:.1} melt={:.4}", obj(&s3), melt_amt(&s3));
                 }
@@ -367,6 +462,7 @@ fn solve_with_x(
     t_k: f64,
     p_pa: f64,
     x_init: &[Vec<f64>],
+    frozen: bool,
 ) -> Result<SolvSolution, String> {
     let m = b.len();
     let n = c.len();
@@ -460,7 +556,7 @@ fn solve_with_x(
     // oscillation instead of reseeding from the 13M-subset endmember LP.
     let mut good: Option<(Vec<Vec<f64>>, Vec<f64>, Vec<Vec<f64>>)> = None;
     let mut restored = false;
-    for iter in 0..60 {
+    for iter in 0..if frozen { 0 } else { 60 } {
         let rows: Vec<Vec<f64>> = (0..m)
             .map(|comp| col_comp.iter().map(|col| col[comp]).collect())
             .collect();
@@ -565,7 +661,7 @@ fn solve_with_x(
     // throw the pseudo-column cone off the bulk, so halve the step until the
     // rebuilt cone still contains it.
     let mut prev = (cc.clone(), cg.clone(), final_x.clone());
-    for _ in 0..60 {
+    for _ in 0..if frozen { 0 } else { 60 } {
         let mut target: Vec<Vec<f64>> = Vec::with_capacity(groups.len());
         let mut gap = 0.0f64;
         for (k, g) in groups.iter().enumerate() {
@@ -701,7 +797,7 @@ fn solve_with_x(
             eprintln!("[colgen] best gain={:.1} k={} will_add={}", best.0, best.1, best.0 < -1.0);
         }
         if let Some(xs) = best_x {
-            if best.0 < -1.0 {
+            if best.0 < -1.0 && !frozen {
                 let k = best.1;
                 let g = groups[k].clone();
                 let mut col: Vec<f64> = vec![0.0; m];
@@ -784,7 +880,7 @@ fn solve_with_x(
             }
         }
     }
-    if aug_cc.len() > base_ncols {
+    if aug_cc.len() > base_ncols && !frozen {
         let rows: Vec<Vec<f64>> = (0..m)
             .map(|comp| aug_cc.iter().map(|col| col[comp]).collect())
             .collect();

@@ -1,5 +1,36 @@
 # Changelog
 
+## Unreleased — T3: component basis Ti–Cr–Mn, epidote, amphibole
+
+Widens the 8-oxide component basis so hydrous and Ti-bearing phases can exist.
+
+- **TiO2 component + rank-deficiency handling.** TiO2 is now a full component
+  (9-oxide basis). Assays without TiO2 carry `TiO2 = 0` and the Ti-oxide
+  endmembers enter any basis as degenerate (zero-amount) basic variables, so
+  Ti-free bulks are unaffected. Cr2O3/MnO remain outside the basis (documented).
+- **New ds6.36 endmembers.** rutile `ru`, ilmenite `ilm`, titanite `sph`,
+  zoisite `zo`, clinozoisite `cz`, tremolite `tr`, gedrite `ged`. Their derived
+  Einstein temperatures reproduce burnman's `T_einstein` to 0.01 K.
+- **Epidote + amphibole solution groups.** Two new solution groups (ideal
+  joins) reuse the T2 solution-model machinery; the reference ig51 models
+  (`ep_H11`, `amp_G16`) are built on Fe3+/Na/K/Ti endmembers outside the Fe2+
+  basis, so their asymmetry is deferred to the component expansion.
+- **Frozen crutch reseed.** The full-LP crutch reseed now solves with the
+  seeded compositions frozen (no damped-Boltzmann re-optimisation), so it no
+  longer re-develops the cone-deficiency crutch it was meant to escape; the
+  crutch threshold rose to 0.08 mol (the T3 mixing-stabilised melt sliver below
+  the solidus is tolerated).
+- **Parallel exact LP.** `minimize` enumerates the C(n,m) bases across cores
+  (combinadic unranking + rank-range split, `std::thread`, no new deps) — the
+  9-component basis makes the full endmember LP 273M bases, and this keeps the
+  crutch reseed and validation diagnostics practical.
+- **Validation.** New T3 anchor (amphibole + Ti-oxide stability across the
+  greenschist–amphibolite transition at 0.6 GPa in a hydrous basalt); the
+  solidus cold-probe and zoning filter re-anchored to tolerate the T3
+  mixing-stabilised melt sliver; the Gibbs-monotonicity S/V windows widened for
+  the large-formula-unit amphiboles/epidote. The epidote-outcompestation and
+  ideal-amphibole limitations are documented in docs/CALIBRATION.md.
+
 ## Unreleased — T2: asymmetric and ternary activity models
 
 Thermodynamics core: the reference ig51 asymmetry and a real silicate-liquid

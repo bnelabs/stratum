@@ -29,12 +29,12 @@
 
 use std::sync::OnceLock;
 
-pub const OXIDES: [&str; 8] = [
-    "SiO2", "Al2O3", "CaO", "MgO", "FeO", "Na2O", "K2O", "H2O",
+pub const OXIDES: [&str; 9] = [
+    "SiO2", "Al2O3", "CaO", "MgO", "FeO", "Na2O", "K2O", "H2O", "TiO2",
 ];
 
-pub const MOLAR_MASS: [f64; 8] = [
-    60.0843, 101.9613, 56.0774, 40.3044, 71.8440, 61.9789, 94.1960, 18.0153,
+pub const MOLAR_MASS: [f64; 9] = [
+    60.0843, 101.9613, 56.0774, 40.3044, 71.8440, 61.9789, 94.1960, 18.0153, 79.8658,
 ];
 
 const T0: f64 = 298.15;
@@ -77,6 +77,14 @@ fn display(code: &str) -> &'static str {
         "kjL" => "melt-K-feldspar",
         "ctL" => "melt-Ca-tschermaks",
         "h2o1L" => "melt-H2O",
+        // T3: Ti oxide + epidote-group + amphibole endmembers
+        "ru" => "rutile",
+        "ilm" => "ilmenite",
+        "sph" => "titanite",
+        "zo" => "zoisite",
+        "cz" => "clinozoisite",
+        "tr" => "tremolite",
+        "ged" => "gedrite",
         "w" => "water",
         other => panic!("undisplayed endmember code {other}"),
     }
@@ -96,7 +104,7 @@ pub struct Endmember {
     /// `G = sum_i n_i G_i(T,P) + dE - T dS + dV (P - P0)` in J/mol, J/mol/K
     /// and m3/mol. `None` for ordinary (single-basis) endmembers.
     composite: Option<(Vec<(usize, f64)>, f64, f64, f64)>,
-    oxide_col: [f64; 8],
+    oxide_col: [f64; 9],
     h0: f64,
     s0: f64,
     v0: f64,
@@ -111,7 +119,7 @@ pub struct Endmember {
 }
 
 impl Endmember {
-    pub fn oxide_column(&self) -> [f64; 8] {
+    pub fn oxide_column(&self) -> [f64; 9] {
         self.oxide_col
     }
 
@@ -242,18 +250,18 @@ struct LiquidBase {
     kprime: f64,
     kdprime: f64,
     dkdt: f64,
-    oxide_col: [f64; 8],
+    oxide_col: [f64; 9],
 }
 
 const LIQUID_BASES: &[LiquidBase] = &[
-    LiquidBase { code: "qL", h0: -921102.0, s0: 16.4, v0: 2.73e-5, cp: [82.5, 0.0, 0.0, 0.0], n_atoms: 3.0, molar_mass_kg: 0.0600843, a0: 0.0, k0: 2.2e10, kprime: 9.46, kdprime: -4.3e-10, dkdt: -3.5e6, oxide_col: [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0] },
-    LiquidBase { code: "h2oL", h0: -281655.0, s0: 66.6, v0: 1.3355e-5, cp: [65.0, 0.0, 0.0, 0.0], n_atoms: 3.0, molar_mass_kg: 0.01801528, a0: 6.26e-4, k0: 4.228e9, kprime: 4.0, kdprime: -9.46073793755913e-10, dkdt: -1.06e6, oxide_col: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0] },
-    LiquidBase { code: "foL", h0: -2237206.0, s0: -62.0, v0: 4.312e-5, cp: [269.4, 0.0, 0.0, 0.0], n_atoms: 7.0, molar_mass_kg: 0.1406931, a0: 9.2e-5, k0: 3.62e10, kprime: 10.06, kdprime: -2.7790055248618786e-10, dkdt: -4.4e6, oxide_col: [1.0, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0, 0.0] },
-    LiquidBase { code: "faL", h0: -1462697.0, s0: 96.0, v0: 4.677e-5, cp: [243.7, 0.0, 0.0, 0.0], n_atoms: 7.0, molar_mass_kg: 0.2037731, a0: 1.071e-4, k0: 2.9e10, kprime: 10.42, kdprime: -3.593103448275862e-10, dkdt: -5.5e6, oxide_col: [1.0, 0.0, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0] },
-    LiquidBase { code: "woL", h0: -1642633.0, s0: 22.5, v0: 3.985e-5, cp: [167.4, 0.0, 0.0, 0.0], n_atoms: 5.0, molar_mass_kg: 0.1161617, a0: 6.69e-5, k0: 3.25e10, kprime: 9.38, kdprime: -2.8861538461538464e-10, dkdt: -2.0e6, oxide_col: [1.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0] },
-    LiquidBase { code: "silL", h0: -2593972.0, s0: 10.0, v0: 6.051e-5, cp: [253.0, 0.0, 0.0, 0.0], n_atoms: 8.0, molar_mass_kg: 0.1620455, a0: 4.08e-5, k0: 2.2e10, kprime: 6.36, kdprime: -2.890909090909091e-10, dkdt: -2.9e6, oxide_col: [1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0] },
-    LiquidBase { code: "kspL", h0: -3985140.0, s0: 129.2, v0: 1.1431e-4, cp: [368.0, 0.0, 0.0, 0.0], n_atoms: 13.0, molar_mass_kg: 0.2783315, a0: 4.93e-5, k0: 1.73e10, kprime: 6.84, kdprime: -3.953757225433526e-10, dkdt: -9.0e5, oxide_col: [3.0, 0.5, 0.0, 0.0, 0.0, 0.0, 0.5, 0.0] },
-    LiquidBase { code: "abL", h0: -3925460.0, s0: 149.9, v0: 1.0858e-4, cp: [358.0, 0.0, 0.0, 0.0], n_atoms: 13.0, molar_mass_kg: 0.262223, a0: 3.37e-5, k0: 1.76e10, kprime: 14.35, kdprime: -8.153409090909091e-10, dkdt: -2.6e6, oxide_col: [3.0, 0.5, 0.0, 0.0, 0.0, 0.5, 0.0, 0.0] },
+    LiquidBase { code: "qL", h0: -921102.0, s0: 16.4, v0: 2.73e-5, cp: [82.5, 0.0, 0.0, 0.0], n_atoms: 3.0, molar_mass_kg: 0.0600843, a0: 0.0, k0: 2.2e10, kprime: 9.46, kdprime: -4.3e-10, dkdt: -3.5e6, oxide_col: [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0] },
+    LiquidBase { code: "h2oL", h0: -281655.0, s0: 66.6, v0: 1.3355e-5, cp: [65.0, 0.0, 0.0, 0.0], n_atoms: 3.0, molar_mass_kg: 0.01801528, a0: 6.26e-4, k0: 4.228e9, kprime: 4.0, kdprime: -9.46073793755913e-10, dkdt: -1.06e6, oxide_col: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0] },
+    LiquidBase { code: "foL", h0: -2237206.0, s0: -62.0, v0: 4.312e-5, cp: [269.4, 0.0, 0.0, 0.0], n_atoms: 7.0, molar_mass_kg: 0.1406931, a0: 9.2e-5, k0: 3.62e10, kprime: 10.06, kdprime: -2.7790055248618786e-10, dkdt: -4.4e6, oxide_col: [1.0, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0, 0.0, 0.0] },
+    LiquidBase { code: "faL", h0: -1462697.0, s0: 96.0, v0: 4.677e-5, cp: [243.7, 0.0, 0.0, 0.0], n_atoms: 7.0, molar_mass_kg: 0.2037731, a0: 1.071e-4, k0: 2.9e10, kprime: 10.42, kdprime: -3.593103448275862e-10, dkdt: -5.5e6, oxide_col: [1.0, 0.0, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0, 0.0] },
+    LiquidBase { code: "woL", h0: -1642633.0, s0: 22.5, v0: 3.985e-5, cp: [167.4, 0.0, 0.0, 0.0], n_atoms: 5.0, molar_mass_kg: 0.1161617, a0: 6.69e-5, k0: 3.25e10, kprime: 9.38, kdprime: -2.8861538461538464e-10, dkdt: -2.0e6, oxide_col: [1.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0] },
+    LiquidBase { code: "silL", h0: -2593972.0, s0: 10.0, v0: 6.051e-5, cp: [253.0, 0.0, 0.0, 0.0], n_atoms: 8.0, molar_mass_kg: 0.1620455, a0: 4.08e-5, k0: 2.2e10, kprime: 6.36, kdprime: -2.890909090909091e-10, dkdt: -2.9e6, oxide_col: [1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0] },
+    LiquidBase { code: "kspL", h0: -3985140.0, s0: 129.2, v0: 1.1431e-4, cp: [368.0, 0.0, 0.0, 0.0], n_atoms: 13.0, molar_mass_kg: 0.2783315, a0: 4.93e-5, k0: 1.73e10, kprime: 6.84, kdprime: -3.953757225433526e-10, dkdt: -9.0e5, oxide_col: [3.0, 0.5, 0.0, 0.0, 0.0, 0.0, 0.5, 0.0, 0.0] },
+    LiquidBase { code: "abL", h0: -3925460.0, s0: 149.9, v0: 1.0858e-4, cp: [358.0, 0.0, 0.0, 0.0], n_atoms: 13.0, molar_mass_kg: 0.262223, a0: 3.37e-5, k0: 1.76e10, kprime: 14.35, kdprime: -8.153409090909091e-10, dkdt: -2.6e6, oxide_col: [3.0, 0.5, 0.0, 0.0, 0.0, 0.5, 0.0, 0.0, 0.0] },
 ];
 
 /// liq_G25w composite melt endmembers restricted to the 8-oxide basis
@@ -290,7 +298,7 @@ fn parse_dataset() -> Dataset {
             panic!("dataset line {} malformed", i + 2);
         }
         let code = f[0];
-        let mut oxide_col = [0.0f64; 8];
+        let mut oxide_col = [0.0f64; 9];
         for part in f[15].split(';') {
             if part.is_empty() {
                 continue;
@@ -362,13 +370,13 @@ fn parse_dataset() -> Dataset {
     // composite melt endmembers (liq_G25w, 8-oxide restriction)
     for cd in LIQ_G25W {
         let parts: Vec<(usize, f64)> = cd.parts.iter().map(|&(c, n)| (base_index(c), n)).collect();
-        let mut oxide_col = [0.0f64; 8];
+        let mut oxide_col = [0.0f64; 9];
         let (mut molar_mass, mut n_atoms) = (0.0, 0.0);
         let (mut h0, mut s0, mut v0) = (0.0, 0.0, 0.0);
         let mut cp = [0.0f64; 4];
         for &(bi, n) in &parts {
             let b = &bases[bi];
-            for k in 0..8 {
+            for k in 0..9 {
                 oxide_col[k] += n * b.oxide_col[k];
             }
             molar_mass += n * b.molar_mass_kg;
@@ -436,8 +444,31 @@ pub fn solution_group_names() -> Vec<&'static str> {
         "olivine",
         "garnet",
         "biotite",
+        "epidote",
+        "amphibole",
         "melt",
     ]
+}
+
+/// A neutral solution model: identity site occupancies and unit
+/// multiplicities reduce the site-ideal term exactly to `RT sum x ln x`, and
+/// the interaction parameters vanish — ideal mixing. Used for the T3
+/// epidote (zoisite-clinozoisite) and amphibole (tremolite-gedrite) joins,
+/// whose reference ig51 models (ep_H11, amp_G16) carry Fe3+/Na/K/Ti
+/// endmembers outside the Fe2+ component basis; the joins are therefore
+/// carried as ideal until the component basis widens (docs/CALIBRATION.md).
+fn neutral_model(n: usize) -> SolutionModel {
+    let jag = || (0..n.saturating_sub(1)).map(|i| vec![0.0f64; n - 1 - i]).collect();
+    SolutionModel {
+        alphas: vec![1.0; n],
+        we: jag(),
+        ws: jag(),
+        wv: jag(),
+        nocc: (0..n)
+            .map(|i| (0..n).map(|j| if i == j { 1.0 } else { 0.0 }).collect())
+            .collect(),
+        mult: vec![vec![1.0; n]; n],
+    }
 }
 
 /// Endmember indices per solution phase, in [`solution_group_names`] order.
@@ -457,6 +488,8 @@ pub fn solution_groups() -> Vec<Vec<usize>> {
         vec![idx("forsterite"), idx("fayalite")],
         vec![idx("pyrope"), idx("almandine"), idx("grossular")],
         vec![idx("phlogopite"), idx("annite")],
+        vec![idx("zoisite"), idx("clinozoisite")],
+        vec![idx("tremolite"), idx("gedrite")],
         vec![
             idx("melt-quartz"),
             idx("melt-silica"),
@@ -782,6 +815,10 @@ pub fn solution_models() -> Vec<SolutionModel> {
                 vec![1.0, 1.0, 1.0, 1.0, 1.0, 2.0, 2.0, 2.0, 2.0, 2.0, 2.0],
             ],
         },
+        // epidote (zo, cz) — ideal polymorphic join (ep_H11 needs Fe3+)
+        neutral_model(2),
+        // amphibole (tr, ged) — ideal join (amp_G16 needs Na/K/Ti/Fe3+)
+        neutral_model(2),
         // melt (liq_G25w restricted to the 8-oxide basis) — burnman liq_G25w
         // [q4L, slL, wo1L, fo2L, fa2L, jdL, kjL, ctL, h2o1L]
         SolutionModel {
@@ -969,12 +1006,15 @@ mod tests {
 
     #[test]
     fn oxide_vectors_are_positive_and_balanced() {
+        // pure oxide phases (not silicates) are exempt from the silicate check
+        const NON_SILICATES: [&str; 3] = ["water", "rutile", "ilmenite"];
         for em in endmembers() {
             let col = em.oxide_column();
             for v in col {
                 assert!(v >= 0.0, "{} negative oxide amount", em.name);
             }
-            if em.name != "water" && !em.name.contains("H2O") {
+            assert!(col.iter().sum::<f64>() > 0.0, "{} has no oxide content", em.name);
+            if !NON_SILICATES.contains(&em.name) && !em.name.contains("H2O") {
                 assert!(col[0] > 0.0 || col[1] > 0.0, "{} is not a silicate", em.name);
             }
         }

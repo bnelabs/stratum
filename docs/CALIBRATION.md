@@ -10,11 +10,18 @@ largest friction point identified in the palikoi review.
   `minerals/HPx_ds636.py` dataset of the public `geodynamics/burnman`
   repository (THERMOCALC internal-consistent dataset **ds6.36**, H18-corrected
   as distributed with Weller et al. 2024 / Green et al. 2025). It carries the
-  24 condensed/fluid endmembers of the 8-oxide basis (SiO2, Al2O3, CaO, MgO,
-  FeO, Na2O, K2O, H2O) in 16 columns: identity, `H_0`, `S_0`, `V_0`, a cubic
-  heat-capacity polynomial `cp0..cp3`, the Holland–Powell atom count, molar
-  mass, and a 3-parameter Mie–Grüneisen-type EOS set (`a_0`, `K_0`,
-  `Kprime_0`, `Kdprime_0`, `dKdT_0`) plus the oxide split.
+  31 condensed/fluid endmembers of the 9-oxide basis (SiO2, Al2O3, CaO, MgO,
+  FeO, Na2O, K2O, H2O, **TiO2**) in 16 columns: identity, `H_0`, `S_0`, `V_0`,
+  a cubic heat-capacity polynomial `cp0..cp3`, the Holland–Powell atom count,
+  molar mass, and a 3-parameter Mie–Grüneisen-type EOS set (`a_0`, `K_0`,
+  `Kprime_0`, `Kdprime_0`, `dKdT_0`) plus the oxide split. The T3 expansion
+  (TiO2 component) adds rutile `ru`, ilmenite `ilm`, titanite `sph`, zoisite
+  `zo`, clinozoisite `cz`, tremolite `tr` and gedrite `ged`; their derived
+  Einstein temperatures reproduce burnman's `T_einstein` to 0.01 K.
+  **Rank-deficiency handling:** TiO2 is a full component; assays without it
+  simply carry `TiO2 = 0`, and the Ti oxide endmembers then enter any basis as
+  degenerate (zero-amount) basic variables, so Ti-free bulks are unaffected.
+  Cr2O3 and MnO remain outside the basis (documented below).
 - **Melt endmembers:** the melt is no longer a set of ideal stoichiometric
   sinks. It is the burnman **`liq_G25w`** activity model (Green et al. 2025,
   after Holland et al. 2018), restricted to the 8-oxide component basis. Its
@@ -66,7 +73,7 @@ module into `stratum-core::thermo::solution_models`:
   `RT sum x ln x` and reproduces the garnet 3x M1-site entropy, the feldspar
   A/TB-site disorder and the melt vacancy/multiplicity sites.
 
-The six groups and their source models (burnman endmember subsets shown):
+The eight groups and their source models (burnman endmember subsets shown):
 
 | group | endmembers | burnman model |
 |-------|-----------|---------------|
@@ -75,7 +82,16 @@ The six groups and their source models (burnman endmember subsets shown):
 | olivine | fo, fa | `ol_H18` [fo, fa] (w = 9 kJ) |
 | garnet | py, alm, gr | `g_W24` [py, alm, gr] (gr alpha 2.5) |
 | biotite | phl, ann | `bi_G25` [phl, ann] (w = 12 kJ) |
+| epidote (T3) | zo, cz | ideal join — `ep_H11` needs Fe3+ |
+| amphibole (T3) | tr, ged | ideal join — `amp_G16` needs Na/K/Ti/Fe3+ |
 | melt | q4L..h2o1L | `liq_G25w` restricted to the 8-oxide basis |
+
+The T3 **epidote** (zoisite–clinozoisite) and **amphibole**
+(tremolite–gedrite) joins are carried as *ideal* mixing: the reference ig51
+models (`ep_H11`, `amp_G16`) are built on Fe3+/Na/K/Ti endmembers that lie
+outside the Fe2+ 9-oxide basis, so their asymmetry cannot be ported faithfully
+yet. The ideal joins keep the T2 solution-model machinery in use for the new
+groups and return the published asymmetry with the component expansion.
 
 **Fidelity.** `solution_models_match_burnman_ig51g25` checks the site-ideal
 G, the van-Laar excess G and the q-W-q partials against burnman 3.1.0
@@ -160,8 +176,10 @@ the exact LP basis arithmetic, not of the calibration.
    hydrous basalt, with initial H2O-fluxed melting near ~975–1100 °C. v0.3's
    ideal-melt model plus a mis-set `ctL` site occupancy (an over-stabilised
    Ca-Tschermaks component, ~431 kJ/mol too stable) had put a smooth solidus
-   near ~950 °C; the v0.4 shift is the faithful model, not a regression. The
-   full 12-endmember liq_G25w (T3) will re-balance this.
+   near ~950 °C; the v0.4 shift is the faithful model, not a regression. T3
+   added the TiO2 component but the melt still lacks its Fe3+/Cr/Ti
+   (`hmL`/`ekL`/`tiL`) components; the full liq_G25w will re-balance this as
+   the component basis widens.
 2. **Multi-stability of the two-level scheme.** Gibbs minimisation with
    solution phases has several self-consistent fixed points; single-point
    solves can hop between them. Continuation (item 5 above) tracks a physical
@@ -174,13 +192,32 @@ the exact LP basis arithmetic, not of the calibration.
    gradual-zoning anchor is therefore scoped to the melt-free segment.
 3. **PS1994 water validity** ~500–1700 K and <= ~5 GPa; the demo basalt path
    sits at the top of that range at 5 kbar.
-4. **Endmember subset** of ds6.36: no amphibole, no epidote group, no
-   Ti–Cr–Mn phases and no Fe3+ (outside the 8-oxide component basis). These
-   return with T3.
-5. **Low-temperature and–ky inversion** near 500 °C at 0.4 GPa is an artefact
+4. **Endmember subset** of ds6.36. T3 widened the basis to 9 oxides (added
+   TiO2) and added rutile, ilmenite, titanite, zoisite, clinozoisite, tremolite
+   and gedrite, plus ideal epidote and amphibole joins. Still outside the
+   basis: **Fe3+** (hematite, the Fe3+-epidote piedmontite, the Fe3+-amphiboles
+   and the `hmL`/`ekL` melt components), **Cr2O3** and **MnO**. They need a
+   multi-valent iron component and the remaining trace oxides; until then the
+   epidote and amphibole groups are ideal joins and the melt lacks its
+   Fe3+/Cr/Ti components.
+5. **Epidote is outcompeted in the truncated basis.** In hydrous basaltic and
+   pelitic bulks at 0.6 GPa the zoisite–clinozoisite join never becomes the
+   stable Ca–Al–H2O phase: lawsonite takes it below ~450 °C and clinopyroxene +
+   garnet + plagioclase take the Ca/Al above it. The published epidote-out
+   reaction is therefore not cleanly anchorable here (the T3 anchor asserts the
+   amphibole + Ti-oxide stability instead, and documents this). The full
+   epidote solid solution (with Fe3+ pistacite/czoite) is expected to restore
+   it.
+6. **The amphibole join is ideal.** `amp_G16`'s strong positive asymmetry
+   (tr–glm w ≈ 72 kJ, a miscibility gap) cannot be ported onto the Fe2+ basis,
+   so the tremolite–gedrite join is ideal mixing. This over-stabilises
+   amphibole: it is stable to ~350 °C in a hydrous basalt rather than the
+   published ~450–500 °C amphibole-in. The `t3_mafic_facies_*` anchor asserts
+   its greenschist–amphibolite stability, not its exact appearance.
+7. **Low-temperature and–ky inversion** near 500 °C at 0.4 GPa is an artefact
    of the truncated heat-capacity range, reported as-is by the validation
    test window rather than hidden.
-6. The ab–(jd+q) crossing is a *pressure* solve; its absolute pressure window
+8. The ab–(jd+q) crossing is a *pressure* solve; its absolute pressure window
    is asserted loosely (0.8–2.2 GPa) because the truncated dataset shifts the
    jadeite EOS by a few kbar.
 
