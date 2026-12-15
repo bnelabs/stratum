@@ -1,5 +1,23 @@
 # Changelog
 
+## Unreleased — T1: raster reader completeness
+
+- **Floating-point predictor (tag 317=3).** The COG reader now undoes the
+  libtiff floating-point byte-plane predictor — whole-row prefix accumulation
+  followed by plane de-interleaving, mirroring libtiff's `fpAcc` exactly — so
+  Copernicus GLO-30 COGs (float32, tiled, DEFLATE, predictor 3) read directly.
+  Validated bit-exact against the system libtiff 4.7.0 (the reference
+  implementation of the predictor and the library GDAL used to write the COG)
+  on a GLO-30 tile over Etna; the reference patch is stored in the test suite.
+  (ImageMagick's Q16 pipeline clamps float samples to [0, 1] on import, so it
+  cannot serve as ground truth for elevation-scale values; libtiff can.)
+  New synthetic-COG test generator: an in-test tiled COG writer (stored-block
+  deflate, clipped edge tiles) round-trips float32 + predictor 3 bit-exact
+  under both compressed and uncompressed layouts.
+- **Copernicus GLO-30 demo layer.** New `cog-dem-glo30` layer reads the AWS
+  Open Data GLO-30 tile `Copernicus_DSM_COG_10_N37_00_E014_00_DEM` over HTTPS
+  range requests; new `fig-dem` figure plots it under the Etna seismicity.
+
 ## v0.3.0
 
 Thermodynamics from the literature, live satellite data over range requests,

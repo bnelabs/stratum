@@ -88,6 +88,18 @@ pub fn study() -> StudyDoc {
                 citation: "Copernicus Sentinel-2 L2A (EU/ESA) cloud-optimized GeoTIFF: the STAC item for the study bbox is resolved live through Element 84 Earth Search, then the B04 band is read over HTTPS range requests (no full download)".into(),
             },
             LayerSpec {
+                id: "cog-dem-glo30".into(),
+                title: "Copernicus GLO-30 DEM via COG range reads".into(),
+                source: LayerSource::CogDem {
+                    west: 14.5,
+                    south: 37.5,
+                    east: 15.0,
+                    north: 38.0,
+                    url: "https://copernicus-dem-30m.s3.amazonaws.com/Copernicus_DSM_COG_10_N37_00_E014_00_DEM/Copernicus_DSM_COG_10_N37_00_E014_00_DEM.tif".into(),
+                },
+                citation: "Copernicus DEM GLO-30 (EU/ESA) cloud-optimized GeoTIFF, AWS Open Data tile Copernicus_DSM_COG_10_N37_00_E014_00_DEM: float32 tiled COG whose libtiff floating-point predictor (tag 317=3) is undone in-process, read over HTTPS range requests (no full download)".into(),
+            },
+            LayerSpec {
                 id: "eonet-volcanoes".into(),
                 title: "open volcano events (NASA EONET)".into(),
                 source: LayerSource::Live {
@@ -190,6 +202,16 @@ pub fn study() -> StudyDoc {
                 north: 38.2,
                 layers: vec!["etna-seismicity".into(), "eonet-volcanoes".into()],
                 backdrop: Some("cog-s2-etna".into()),
+            },
+            FigureSpec::MapPanel {
+                id: "fig-dem".into(),
+                title: "Copernicus GLO-30 DEM backdrop (COG range reads, FP predictor)".into(),
+                west: 14.4,
+                south: 37.4,
+                east: 15.1,
+                north: 38.1,
+                layers: vec!["etna-seismicity".into()],
+                backdrop: Some("cog-dem-glo30".into()),
             },
             FigureSpec::LineChart {
                 id: "fig-phases".into(),

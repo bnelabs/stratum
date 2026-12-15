@@ -260,7 +260,7 @@ mod tests {
         let mut acc: u32 = 0b1; // BFINAL=1
         let mut nbits = 1;
         let mut bytes: Vec<u8> = Vec::new();
-        let mut emit = |acc: &mut u32, nbits: &mut u32, bytes: &mut Vec<u8>, val: u32, n: u32| {
+        let emit = |acc: &mut u32, nbits: &mut u32, bytes: &mut Vec<u8>, val: u32, n: u32| {
             *acc |= val << *nbits;
             *nbits += n;
             while *nbits >= 8 {
