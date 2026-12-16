@@ -926,9 +926,15 @@ pub fn balance_residual(a: &[Vec<f64>], b: &[f64], sol: &Solution) -> f64 {
 }
 
 /// Mass balance residual of a solution-aware result (columns x amounts).
+///
+/// The columns live in the *active* component basis, which
+/// [`crate::thermo::active_system`] may reduce below the full bulk dimension
+/// for CO2-free bulks; the bulk's leading entries are the active components,
+/// so the residual is taken over the column dimension.
 pub fn balance_residual_solv(sol: &SolvSolution, b: &[f64]) -> f64 {
     let mut worst: f64 = 0.0;
-    for comp in 0..b.len() {
+    let ndim = sol.col_comp.first().map_or(b.len(), |c| c.len());
+    for comp in 0..ndim.min(b.len()) {
         let sum: f64 = sol
             .col_comp
             .iter()

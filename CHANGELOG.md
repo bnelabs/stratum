@@ -1,6 +1,37 @@
 # Changelog
 
-## Unreleased — T3: component basis Ti–Cr–Mn, epidote, amphibole
+## v0.4.0
+
+Gap-closing sprints T1–T4 (see docs/ROADMAP.md), closing the v0.3 gaps.
+
+### T4: CO2 fluid, carbonates, decarbonation, validity guards
+
+Honest fluid behaviour beyond ideal-gas water.
+
+- **CO2 component + CoRK fluid.** CO2 is a full component. The CO2 fluid
+  endmember uses the CoRK (Compensated Redlich-Kwong, Holland & Powell 1991)
+  equation of state — the analytic `RT ln f` volume integral — ported from
+  burnman `HP_2011_fluids.CO2` (T_c = 304.2 K, P_c = 7.38 MPa). An ideal-gas
+  CO2 would put the decarbonation reaction ~190 °C too low.
+- **Carbonates + wollastonite.** Calcite, dolomite, siderite (HP_TMT solids,
+  CO2 in their oxide splits) and wollastonite, so decarbonation reactions
+  exist in the minimisation.
+- **Decarbonation anchor.** calcite + quartz = wollastonite + CO2 at 0.5 GPa
+  reproduces the burnman/cork reference (~855 °C) within ±50 °C.
+- **Fluid-validity receipts.** Each whole-rock analysis stamps a
+  `fluid_validity` field into its digested result — `ok` inside the PS1994
+  water window (500–1700 K, ≤5 GPa), otherwise the out-of-range path points.
+- **Conditional CO2 basis.** `active_system` drops the CO2 dimension and the
+  CO2-bearing endmembers for CO2-free bulks (the demo, most validation), so
+  they run on the 9-component basis instead of paying C(n,10) for a degenerate
+  dimension; CO2-bearing bulks keep the full basis.
+- **Principled liquid guard.** `liquid_min_stability_t` expresses the HP_TMTL
+  EoS calibration floor per endmember (the T4 low-temperature guard), replacing
+  the blunt global cutoff.
+- H2O–CO2 mixing is deferred (water and CO2 are separate pure fluid phases);
+  documented in docs/CALIBRATION.md.
+
+### T3: component basis Ti–Cr–Mn, epidote, amphibole
 
 Widens the 8-oxide component basis so hydrous and Ti-bearing phases can exist.
 
@@ -31,7 +62,7 @@ Widens the 8-oxide component basis so hydrous and Ti-bearing phases can exist.
   the large-formula-unit amphiboles/epidote. The epidote-outcompestation and
   ideal-amphibole limitations are documented in docs/CALIBRATION.md.
 
-## Unreleased — T2: asymmetric and ternary activity models
+### T2: asymmetric and ternary activity models
 
 Thermodynamics core: the reference ig51 asymmetry and a real silicate-liquid
 activity model replace the symmetric-binary-W / ideal-melt v0.3 placeholders.
@@ -76,7 +107,7 @@ groups now carry the full asymmetric model of the THERMOCALC igG25 release,
   post-exhaustion) melting. Old Al2SiO5 / ab–jd+q / Gibbs-sanity anchors hold
   unchanged. docs/CALIBRATION.md rewritten for v0.4.
 
-## Unreleased — T1: raster reader completeness
+### T1: raster reader completeness
 
 - **Floating-point predictor (tag 317=3).** The COG reader now undoes the
   libtiff floating-point byte-plane predictor — whole-row prefix accumulation

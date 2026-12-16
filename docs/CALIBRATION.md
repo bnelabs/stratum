@@ -10,17 +10,21 @@ largest friction point identified in the palikoi review.
   `minerals/HPx_ds636.py` dataset of the public `geodynamics/burnman`
   repository (THERMOCALC internal-consistent dataset **ds6.36**, H18-corrected
   as distributed with Weller et al. 2024 / Green et al. 2025). It carries the
-  31 condensed/fluid endmembers of the 9-oxide basis (SiO2, Al2O3, CaO, MgO,
-  FeO, Na2O, K2O, H2O, **TiO2**) in 16 columns: identity, `H_0`, `S_0`, `V_0`,
-  a cubic heat-capacity polynomial `cp0..cp3`, the Holland–Powell atom count,
-  molar mass, and a 3-parameter Mie–Grüneisen-type EOS set (`a_0`, `K_0`,
-  `Kprime_0`, `Kdprime_0`, `dKdT_0`) plus the oxide split. The T3 expansion
-  (TiO2 component) adds rutile `ru`, ilmenite `ilm`, titanite `sph`, zoisite
-  `zo`, clinozoisite `cz`, tremolite `tr` and gedrite `ged`; their derived
-  Einstein temperatures reproduce burnman's `T_einstein` to 0.01 K.
-  **Rank-deficiency handling:** TiO2 is a full component; assays without it
-  simply carry `TiO2 = 0`, and the Ti oxide endmembers then enter any basis as
-  degenerate (zero-amount) basic variables, so Ti-free bulks are unaffected.
+  condensed/fluid endmembers of the 10-component basis (SiO2, Al2O3, CaO, MgO,
+  FeO, Na2O, K2O, H2O, TiO2, **CO2**) in 16 columns: identity, `H_0`, `S_0`,
+  `V_0`, a cubic heat-capacity polynomial `cp0..cp3`, the Holland–Powell atom
+  count, molar mass, and a 3-parameter Mie–Grüneisen-type EOS set (`a_0`,
+  `K_0`, `Kprime_0`, `Kdprime_0`, `dKdT_0`) plus the oxide split. The T3
+  expansion (TiO2 component) adds rutile `ru`, ilmenite `ilm`, titanite `sph`,
+  zoisite `zo`, clinozoisite `cz`, tremolite `tr` and gedrite `ged`; the T4
+  expansion (CO2 component) adds calcite `cc`, dolomite `dol`, siderite `sid`
+  and wollastonite `wo`. Their derived Einstein temperatures reproduce
+  burnman's `T_einstein` to 0.01 K.
+  **Rank-deficiency handling:** TiO2 and CO2 are full components; assays
+  without them simply carry `= 0`. `active_system` then drops a component
+  whose bulk amount is zero together with the endmembers that carry it (the
+  Ti oxides for TiO2; the carbonates and the CO2 fluid for CO2), so Ti-/CO2-free
+  bulks run on the reduced basis and are unaffected by the extra dimension.
   Cr2O3 and MnO remain outside the basis (documented below).
 - **Melt endmembers:** the melt is no longer a set of ideal stoichiometric
   sinks. It is the burnman **`liq_G25w`** activity model (Green et al. 2025,
@@ -128,9 +132,42 @@ Two-level minimisation (`stratum-core::solver::minimize_solutions`):
    costs) trigger an exact full endmember LP whose assemblage seeds a third
    start.
 
-Liquids are suppressed below `LIQUID_MIN_T_K = 800 K`: the liquid EOS is an
+Liquids are suppressed below their `liquid_min_stability_t` (the HP_TMTL EoS
+calibration floor, `LIQUID_MIN_T_K = 800 K`): the liquid EOS is an
 extrapolation far below its calibration window and otherwise produces a
-spurious ~500 °C melt in hydrous sub-solidus paths.
+spurious ~500 °C melt in hydrous sub-solidus paths. The guard is expressed per
+endmember so individual liquids can be given a fitted minimum-stability
+temperature as they are validated.
+
+## Fluids and decarbonation (T4)
+
+- **CO2 component and the CoRK fluid.** CO2 is a full component. The CO2 fluid
+  endmember uses the **CoRK** (Compensated Redlich-Kwong, Holland & Powell
+  1991) equation of state — the analytic volume integral `RT ln f` of eq. 8 —
+  ported from burnman's `HP_2011_fluids.CO2` (critical point T_c = 304.2 K,
+  P_c = 7.38 MPa). An ideal-gas CO2 places the decarbonation reaction ~190 °C
+  too low, so the CoRK volume integral is ported rather than approximated.
+- **Carbonates.** Calcite `cc`, dolomite `dol` and siderite `sid` (HP_TMT
+  solids) carry CO2 in their oxide splits, so decarbonation reactions exist in
+  the minimisation. Wollastonite `wo` is added for the anchor reaction.
+- **Decarbonation anchor.** `decarbonation_calcite_quartz_wollastonite_co2`
+  solves calcite + quartz = wollastonite + CO2 at 0.5 GPa; the burnman/cork
+  reference places it at ~855 °C and stratum reproduces it within ±50 °C.
+- **Fluid-validity receipts.** The PS1994 pure-water EOS is reliable over
+  ~500–1700 K and ≤ ~5 GPa. Each whole-rock analysis stamps a
+  `fluid_validity` field into its (digested) result: `ok` when the path is
+  inside the window, otherwise the list of out-of-range path points.
+- **Conditional CO2 basis.** Carrying the CO2 dimension through every LP would
+  make CO2-free equilibria (the demo, most of the validation set) combinatorially
+  expensive for a degenerate dimension. `active_system` therefore drops the CO2
+  dimension and the CO2-bearing endmembers for CO2-free bulks and keeps them
+  for CO2-bearing bulks; the reduced bulk, matrix and group indices stay
+  consistent, so the solver runs unchanged on either basis.
+- **H2O–CO2 mixing (deferred).** Water and CO2 are carried as separate pure
+  fluid phases; a mixed H2O–CO2 fluid solution (the ds6 `fl_G25` model has no
+  CO2 endmember, so a symmetric subregular with a published Margules parameter
+  would be required) is deferred to the component-basis expansion. Decarbonation
+  anchors and CO2-bearing assemblages use the pure CO2 fluid.
 
 ## Validation anchors (`crates/core/tests/validation.rs`)
 
@@ -155,12 +192,17 @@ Reproduced against published phase diagrams and the burnman reference models
   by < 5 An mol% per 10 °C step (the v0.3 defect was a several-tmol% step at
   a phase boundary inside the zoning).
 - **Melt-composition trend** (new): the sustained liquid of the demo basalt
-  path (>= 1225 °C / 5 kbar) is a basaltic-andesite (alkali 4–16 wt%,
-  Mg# 20–55) and the melt composition evolves along the path.
+  path (>= 1200 °C / 5 kbar) is basaltic (alkali 2–12 wt%, Mg# 20–55) and the
+  melt composition evolves along the path.
 - **Hydrous basalt solidus at 5 kbar** (re-anchored): the faithful liq_G25w
   model melts this sub-saturated (+2.2 wt% H2O) basalt in two stages — a clean
-  sub-solidus below ~950 °C, initial H2O-fluxed melting around ~975–1100 °C
-  and sustained (post-exhaustion) melting above ~1225 °C.
+  sub-solidus below ~950 °C, initial H2O-fluxed melting around ~1000–1100 °C
+  and sustained (post-exhaustion) melting above ~1200 °C.
+- **Decarbonation calcite + quartz = wollastonite + CO2** (T4, new): ~855 °C
+  at 0.5 GPa, matching the burnman/cork reference within ±50 °C.
+- **Amphibole + Ti-oxide stability** (T3, new): in a hydrous MORB-like basalt
+  at 0.6 GPa the tremolite–gedrite amphibole and ilmenite are stable across
+  the greenschist–amphibolite transition (500–650 °C).
 
 Mass-balance residuals of solved assemblages are ~1e-9 mol: a property of
 the exact LP basis arithmetic, not of the calibration.

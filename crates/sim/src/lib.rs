@@ -28,9 +28,10 @@ fn run_whole_rock_pt(assay: &WholeRockAssay, path: &PtPath) -> Result<Value, Str
         return Err("path steps must be in 1..=4096".into());
     }
     let bulk = thermo::bulk_from_wt_pct(&assay.oxides_wt_pct)?;
-    let matrix = thermo::composition_matrix();
-    let groups = thermo::solution_groups();
-    let models = thermo::solution_models();
+    // Active system: CO2-free bulks run on the 9-component basis (the CO2
+    // dimension and the carbonate/CO2-fluid endmembers are dropped), so the
+    // demo paths are not penalised by the T4 CO2 component.
+    let sys = thermo::active_system(&bulk);
     let mut rows = Vec::new();
     let mut worst_residual = 0.0f64;
     // Continuation: seed each P-T point from the previous point's converged
@@ -50,21 +51,22 @@ fn run_whole_rock_pt(assay: &WholeRockAssay, path: &PtPath) -> Result<Value, Str
             lerp(path.p_min_kbar, path.p_max_kbar, i as f64 / (path.steps - 1) as f64)
         };
         let t_kelvin = t + 273.15;
-        let c = thermo::gibbs_at(t_kelvin, p * 1e8);
+        let c = sys.gibbs_at(t_kelvin, p * 1e8);
         let sol = stratum_core::solver::minimize_solutions(
-            &matrix,
-            &bulk,
+            &sys.matrix,
+            &sys.bulk,
             &c,
-            &groups,
-            &models,
+            &sys.groups,
+            &sys.models,
             t_kelvin,
             p * 1e8,
             prev_x.as_deref(),
         )?;
         prev_x = Some(sol.x.clone());
-        let residual = stratum_core::solver::balance_residual_solv(&sol, &bulk);
+        let residual = stratum_core::solver::balance_residual_solv(&sol, &sys.bulk);
         worst_residual = worst_residual.max(residual);
-        let phases: Vec<Value> = stratum_core::thermo::phase_report(&sol)
+        let phases: Vec<Value> = sys
+            .phase_report(&sol)
             .iter()
             .map(|(name, moles)| json!({ "phase": name, "moles": moles }))
             .collect();
@@ -73,7 +75,7 @@ fn run_whole_rock_pt(assay: &WholeRockAssay, path: &PtPath) -> Result<Value, Str
         // plagioclase solution (null when no plagioclase). Column generation
         // may append extra columns for the same group, so sum over col_group
         // rather than indexing the first column of the group.
-        let melt_idx = (groups.len() - 1) as i64;
+        let melt_idx = (sys.groups.len() - 1) as i64;
         let mut melt_wt = 0.0f64;
         for (ci, &g) in sol.col_group.iter().enumerate() {
             if g == melt_idx && sol.amounts[ci] > 0.0 {
@@ -107,6 +109,28 @@ fn run_whole_rock_pt(assay: &WholeRockAssay, path: &PtPath) -> Result<Value, Str
             "mass_balance_residual_mol": residual,
         }));
     }
+    // T4 fluid validity: the PS1994 pure-water equation of state is reliable
+    // over roughly 500-1700 K and <= ~5 GPa. Its Gibbs energy is evaluated at
+    // every path point regardless of whether water is in the assemblage, so
+    // stamp any point that falls outside the validity window into the receipt
+    // (the result is digested into outputs_sha256) an out-of-range fluid
+    // computation is traceable.
+    let mut fluid_warnings: Vec<String> = Vec::new();
+    for row in &rows {
+        let t_k = row["t_c"].as_f64().unwrap_or(0.0) + 273.15;
+        let p_pa = row["p_kbar"].as_f64().unwrap_or(0.0) * 1e8;
+        if t_k < 500.0 || t_k > 1700.0 || p_pa > 5e9 {
+            fluid_warnings.push(format!(
+                "path point T={t_k:.0} K P={:.2} GPa outside PS1994 water validity (500-1700 K, <=5 GPa)",
+                p_pa / 1e9
+            ));
+        }
+    }
+    let fluid_validity = if fluid_warnings.is_empty() {
+        json!("ok: path within PS1994 water validity (500-1700 K, <=5 GPa)")
+    } else {
+        json!(fluid_warnings)
+    };
     Ok(json!({
         "kind": "whole-rock-pt/1",
         "assay": assay.name,
@@ -114,7 +138,8 @@ fn run_whole_rock_pt(assay: &WholeRockAssay, path: &PtPath) -> Result<Value, Str
         "bulk_moles": bulk,
         "rows": rows,
         "worst_residual_mol": worst_residual,
-        "note": "simplified embedded thermodynamic calibration with T- and P-dependence; asymmetric (van-Laar) solution models with site-based ideal mixing; see docs/CALIBRATION.md",
+        "fluid_validity": fluid_validity,
+        "note": "simplified embedded thermodynamic calibration with T- and P-dependence; asymmetric (van-Laar) solution models with site-based ideal mixing; CoRK CO2 fluid; see docs/CALIBRATION.md",
     }))
 }
 

@@ -29,12 +29,13 @@
 
 use std::sync::OnceLock;
 
-pub const OXIDES: [&str; 9] = [
-    "SiO2", "Al2O3", "CaO", "MgO", "FeO", "Na2O", "K2O", "H2O", "TiO2",
+pub const OXIDES: [&str; 10] = [
+    "SiO2", "Al2O3", "CaO", "MgO", "FeO", "Na2O", "K2O", "H2O", "TiO2", "CO2",
 ];
 
-pub const MOLAR_MASS: [f64; 9] = [
+pub const MOLAR_MASS: [f64; 10] = [
     60.0843, 101.9613, 56.0774, 40.3044, 71.8440, 61.9789, 94.1960, 18.0153, 79.8658,
+    44.0095,
 ];
 
 const T0: f64 = 298.15;
@@ -85,6 +86,12 @@ fn display(code: &str) -> &'static str {
         "cz" => "clinozoisite",
         "tr" => "tremolite",
         "ged" => "gedrite",
+        // T4: carbonate + CO2 fluid endmembers + wollastonite (decarbonation)
+        "cc" => "calcite",
+        "dol" => "dolomite",
+        "sid" => "siderite",
+        "co2" => "carbon dioxide",
+        "wo" => "wollastonite",
         "w" => "water",
         other => panic!("undisplayed endmember code {other}"),
     }
@@ -104,7 +111,10 @@ pub struct Endmember {
     /// `G = sum_i n_i G_i(T,P) + dE - T dS + dV (P - P0)` in J/mol, J/mol/K
     /// and m3/mol. `None` for ordinary (single-basis) endmembers.
     composite: Option<(Vec<(usize, f64)>, f64, f64, f64)>,
-    oxide_col: [f64; 9],
+    /// CoRK (Holland & Powell 1991) fluid equation of state — the T4 CO2
+    /// fluid. `None` for every other endmember.
+    cork: Option<CorkParams>,
+    oxide_col: [f64; 10],
     h0: f64,
     s0: f64,
     v0: f64,
@@ -118,8 +128,18 @@ pub struct Endmember {
     dkdt: f64,
 }
 
+/// CoRK (Compensated Redlich-Kwong, Holland & Powell 1991) fluid EOS
+/// parameters: the 4x2 CoRK coefficient matrix plus the critical point
+/// (T_c, P_c). Used for the T4 CO2 fluid.
+#[derive(Clone, Copy)]
+pub struct CorkParams {
+    pub coeffs: [[f64; 2]; 4],
+    pub t_c: f64,
+    pub p_c: f64,
+}
+
 impl Endmember {
-    pub fn oxide_column(&self) -> [f64; 9] {
+    pub fn oxide_column(&self) -> [f64; 10] {
         self.oxide_col
     }
 
@@ -143,6 +163,11 @@ impl Endmember {
         let h = self.h0 + int_cp(&self.cp, T0, t_kelvin);
         let s = self.s0 + int_cp_over_t(&self.cp, T0, t_kelvin);
         let g_thermal = h - t_kelvin * s;
+        if let Some(cork) = &self.cork {
+            // CoRK fluid (Holland & Powell 1991 eq. 8): the pressure term is
+            // the analytic integral of the CoRK volume from the 1 bar reference.
+            return g_thermal + cork_rtlnf(cork, t_kelvin, p_pascal);
+        }
         if self.liquid {
             // HP_TMTL: temperature-dependent reference state, static Tait
             let vref = self.v0 * (self.a0 * (t_kelvin - T0)).exp();
@@ -209,6 +234,32 @@ fn tait_constants(kprime: f64, k0: f64, kdprime: f64) -> (f64, f64, f64) {
     (a, b, c)
 }
 
+/// The CoRK pressure term `RT ln f` (Holland & Powell 1991 eq. 8): the
+/// analytic integral of the CoRK molar volume from the 1 bar reference state.
+/// The CO2 reference pressure is P_0 = 0 (as distributed in burnman), so the
+/// relative pressure is the absolute pressure and the ideal-gas logarithm is
+/// referenced to 1 bar via the `1e-5` factor.
+fn cork_rtlnf(cork: &CorkParams, t: f64, p: f64) -> f64 {
+    if cork.t_c == 0.0 {
+        return 0.0;
+    }
+    let rt = RGAS * t;
+    let tc = cork.t_c;
+    let pc = cork.p_c;
+    let c = &cork.coeffs;
+    // temperature-dependent CoRK coefficients (_cork_variables, HP1991)
+    let c0 = c[0][0] * tc.powf(2.5) / pc + c[0][1] * tc.powf(1.5) / pc * t;
+    let c1 = c[1][0] * tc / pc;
+    let c2 = c[2][0] * tc / pc.powf(1.5) + c[2][1] / pc.powf(1.5) * t;
+    let c3 = c[3][0] * tc / pc.powf(2.0) + c[3][1] / pc.powf(2.0) * t;
+    let pr = p;
+    rt * (1e-5 * pr).ln()
+        + c1 * pr
+        + c0 / (c1 * t.sqrt()) * ((rt + c1 * pr).ln() - (rt + 2.0 * c1 * pr).ln())
+        + (2.0 / 3.0) * c2 * pr * pr.sqrt()
+        + (c3 / 2.0) * pr * pr
+}
+
 fn int_cp(cp: &[f64; 4], t0: f64, t: f64) -> f64 {
     cp[0] * (t - t0)
         + 0.5 * cp[1] * (t * t - t0 * t0)
@@ -250,18 +301,18 @@ struct LiquidBase {
     kprime: f64,
     kdprime: f64,
     dkdt: f64,
-    oxide_col: [f64; 9],
+    oxide_col: [f64; 10],
 }
 
 const LIQUID_BASES: &[LiquidBase] = &[
-    LiquidBase { code: "qL", h0: -921102.0, s0: 16.4, v0: 2.73e-5, cp: [82.5, 0.0, 0.0, 0.0], n_atoms: 3.0, molar_mass_kg: 0.0600843, a0: 0.0, k0: 2.2e10, kprime: 9.46, kdprime: -4.3e-10, dkdt: -3.5e6, oxide_col: [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0] },
-    LiquidBase { code: "h2oL", h0: -281655.0, s0: 66.6, v0: 1.3355e-5, cp: [65.0, 0.0, 0.0, 0.0], n_atoms: 3.0, molar_mass_kg: 0.01801528, a0: 6.26e-4, k0: 4.228e9, kprime: 4.0, kdprime: -9.46073793755913e-10, dkdt: -1.06e6, oxide_col: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0] },
-    LiquidBase { code: "foL", h0: -2237206.0, s0: -62.0, v0: 4.312e-5, cp: [269.4, 0.0, 0.0, 0.0], n_atoms: 7.0, molar_mass_kg: 0.1406931, a0: 9.2e-5, k0: 3.62e10, kprime: 10.06, kdprime: -2.7790055248618786e-10, dkdt: -4.4e6, oxide_col: [1.0, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0, 0.0, 0.0] },
-    LiquidBase { code: "faL", h0: -1462697.0, s0: 96.0, v0: 4.677e-5, cp: [243.7, 0.0, 0.0, 0.0], n_atoms: 7.0, molar_mass_kg: 0.2037731, a0: 1.071e-4, k0: 2.9e10, kprime: 10.42, kdprime: -3.593103448275862e-10, dkdt: -5.5e6, oxide_col: [1.0, 0.0, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0, 0.0] },
-    LiquidBase { code: "woL", h0: -1642633.0, s0: 22.5, v0: 3.985e-5, cp: [167.4, 0.0, 0.0, 0.0], n_atoms: 5.0, molar_mass_kg: 0.1161617, a0: 6.69e-5, k0: 3.25e10, kprime: 9.38, kdprime: -2.8861538461538464e-10, dkdt: -2.0e6, oxide_col: [1.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0] },
-    LiquidBase { code: "silL", h0: -2593972.0, s0: 10.0, v0: 6.051e-5, cp: [253.0, 0.0, 0.0, 0.0], n_atoms: 8.0, molar_mass_kg: 0.1620455, a0: 4.08e-5, k0: 2.2e10, kprime: 6.36, kdprime: -2.890909090909091e-10, dkdt: -2.9e6, oxide_col: [1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0] },
-    LiquidBase { code: "kspL", h0: -3985140.0, s0: 129.2, v0: 1.1431e-4, cp: [368.0, 0.0, 0.0, 0.0], n_atoms: 13.0, molar_mass_kg: 0.2783315, a0: 4.93e-5, k0: 1.73e10, kprime: 6.84, kdprime: -3.953757225433526e-10, dkdt: -9.0e5, oxide_col: [3.0, 0.5, 0.0, 0.0, 0.0, 0.0, 0.5, 0.0, 0.0] },
-    LiquidBase { code: "abL", h0: -3925460.0, s0: 149.9, v0: 1.0858e-4, cp: [358.0, 0.0, 0.0, 0.0], n_atoms: 13.0, molar_mass_kg: 0.262223, a0: 3.37e-5, k0: 1.76e10, kprime: 14.35, kdprime: -8.153409090909091e-10, dkdt: -2.6e6, oxide_col: [3.0, 0.5, 0.0, 0.0, 0.0, 0.5, 0.0, 0.0, 0.0] },
+    LiquidBase { code: "qL", h0: -921102.0, s0: 16.4, v0: 2.73e-5, cp: [82.5, 0.0, 0.0, 0.0], n_atoms: 3.0, molar_mass_kg: 0.0600843, a0: 0.0, k0: 2.2e10, kprime: 9.46, kdprime: -4.3e-10, dkdt: -3.5e6, oxide_col: [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0] },
+    LiquidBase { code: "h2oL", h0: -281655.0, s0: 66.6, v0: 1.3355e-5, cp: [65.0, 0.0, 0.0, 0.0], n_atoms: 3.0, molar_mass_kg: 0.01801528, a0: 6.26e-4, k0: 4.228e9, kprime: 4.0, kdprime: -9.46073793755913e-10, dkdt: -1.06e6, oxide_col: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0] },
+    LiquidBase { code: "foL", h0: -2237206.0, s0: -62.0, v0: 4.312e-5, cp: [269.4, 0.0, 0.0, 0.0], n_atoms: 7.0, molar_mass_kg: 0.1406931, a0: 9.2e-5, k0: 3.62e10, kprime: 10.06, kdprime: -2.7790055248618786e-10, dkdt: -4.4e6, oxide_col: [1.0, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0] },
+    LiquidBase { code: "faL", h0: -1462697.0, s0: 96.0, v0: 4.677e-5, cp: [243.7, 0.0, 0.0, 0.0], n_atoms: 7.0, molar_mass_kg: 0.2037731, a0: 1.071e-4, k0: 2.9e10, kprime: 10.42, kdprime: -3.593103448275862e-10, dkdt: -5.5e6, oxide_col: [1.0, 0.0, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0, 0.0, 0.0] },
+    LiquidBase { code: "woL", h0: -1642633.0, s0: 22.5, v0: 3.985e-5, cp: [167.4, 0.0, 0.0, 0.0], n_atoms: 5.0, molar_mass_kg: 0.1161617, a0: 6.69e-5, k0: 3.25e10, kprime: 9.38, kdprime: -2.8861538461538464e-10, dkdt: -2.0e6, oxide_col: [1.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0] },
+    LiquidBase { code: "silL", h0: -2593972.0, s0: 10.0, v0: 6.051e-5, cp: [253.0, 0.0, 0.0, 0.0], n_atoms: 8.0, molar_mass_kg: 0.1620455, a0: 4.08e-5, k0: 2.2e10, kprime: 6.36, kdprime: -2.890909090909091e-10, dkdt: -2.9e6, oxide_col: [1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0] },
+    LiquidBase { code: "kspL", h0: -3985140.0, s0: 129.2, v0: 1.1431e-4, cp: [368.0, 0.0, 0.0, 0.0], n_atoms: 13.0, molar_mass_kg: 0.2783315, a0: 4.93e-5, k0: 1.73e10, kprime: 6.84, kdprime: -3.953757225433526e-10, dkdt: -9.0e5, oxide_col: [3.0, 0.5, 0.0, 0.0, 0.0, 0.0, 0.5, 0.0, 0.0, 0.0] },
+    LiquidBase { code: "abL", h0: -3925460.0, s0: 149.9, v0: 1.0858e-4, cp: [358.0, 0.0, 0.0, 0.0], n_atoms: 13.0, molar_mass_kg: 0.262223, a0: 3.37e-5, k0: 1.76e10, kprime: 14.35, kdprime: -8.153409090909091e-10, dkdt: -2.6e6, oxide_col: [3.0, 0.5, 0.0, 0.0, 0.0, 0.5, 0.0, 0.0, 0.0, 0.0] },
 ];
 
 /// liq_G25w composite melt endmembers restricted to the 8-oxide basis
@@ -298,7 +349,7 @@ fn parse_dataset() -> Dataset {
             panic!("dataset line {} malformed", i + 2);
         }
         let code = f[0];
-        let mut oxide_col = [0.0f64; 9];
+        let mut oxide_col = [0.0f64; 10];
         for part in f[15].split(';') {
             if part.is_empty() {
                 continue;
@@ -317,6 +368,7 @@ fn parse_dataset() -> Dataset {
             fluid: code == "w",
             liquid: code.len() > 1 && code.ends_with('L'),
             composite: None,
+            cork: None,
             oxide_col,
             h0: f[1].parse().unwrap(),
             s0: f[2].parse().unwrap(),
@@ -346,6 +398,7 @@ fn parse_dataset() -> Dataset {
             fluid: false,
             liquid: true,
             composite: None,
+            cork: None,
             oxide_col: lb.oxide_col,
             h0: lb.h0,
             s0: lb.s0,
@@ -370,13 +423,13 @@ fn parse_dataset() -> Dataset {
     // composite melt endmembers (liq_G25w, 8-oxide restriction)
     for cd in LIQ_G25W {
         let parts: Vec<(usize, f64)> = cd.parts.iter().map(|&(c, n)| (base_index(c), n)).collect();
-        let mut oxide_col = [0.0f64; 9];
+        let mut oxide_col = [0.0f64; 10];
         let (mut molar_mass, mut n_atoms) = (0.0, 0.0);
         let (mut h0, mut s0, mut v0) = (0.0, 0.0, 0.0);
         let mut cp = [0.0f64; 4];
         for &(bi, n) in &parts {
             let b = &bases[bi];
-            for k in 0..9 {
+            for k in 0..10 {
                 oxide_col[k] += n * b.oxide_col[k];
             }
             molar_mass += n * b.molar_mass_kg;
@@ -399,6 +452,7 @@ fn parse_dataset() -> Dataset {
             fluid: false,
             liquid: true,
             composite: Some((parts, cd.de, cd.ds, cd.dv)),
+            cork: None,
             oxide_col,
             h0,
             s0,
@@ -414,6 +468,40 @@ fn parse_dataset() -> Dataset {
         });
     }
 
+    // T4: the CO2 fluid endmember (CoRK equation of state, Holland & Powell
+    // 1991). A pure fluid phase like water, but its pressure term is the
+    // analytic CoRK volume integral rather than the ideal-gas term; it is the
+    // carbon dioxide component of the decarbonation reactions (T4).
+    endmembers.push(Endmember {
+        name: display("co2"),
+        code: Box::leak("co2".to_string().into_boxed_str()),
+        fluid: true,
+        liquid: false,
+        composite: None,
+        cork: Some(CorkParams {
+            coeffs: [
+                [54.5963, -8.6392],
+                [0.918301, 0.0],
+                [-0.0330558, 0.00230524],
+                [0.000693054, -8.38293e-05],
+            ],
+            t_c: 304.2,
+            p_c: 7.38e6,
+        }),
+        oxide_col: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0],
+        h0: -393510.0,
+        s0: 213.7,
+        v0: 0.0,
+        cp: [87.8, -0.002644, 706400.0, -998.9],
+        n_atoms: 3.0,
+        molar_mass_kg: 0.0440095,
+        a0: 0.0,
+        k0: 0.0,
+        kprime: 0.0,
+        kdprime: 0.0,
+        dkdt: 0.0,
+    });
+
     Dataset { endmembers, bases }
 }
 
@@ -426,14 +514,6 @@ fn dataset() -> &'static Dataset {
 /// composite melt endmembers.
 pub fn endmembers() -> Vec<Endmember> {
     dataset().endmembers.clone()
-}
-
-fn idx(name: &str) -> usize {
-    dataset()
-        .endmembers
-        .iter()
-        .position(|e| e.name == name)
-        .unwrap_or_else(|| panic!("no endmember {name}"))
 }
 
 /// Names of the solution phases (one per entry of [`solution_groups`]).
@@ -477,31 +557,157 @@ fn neutral_model(n: usize) -> SolutionModel {
 /// the liq_G25w composite endmembers in model order
 /// [q4L, slL, wo1L, fo2L, fa2L, jdL, kjL, ctL, h2o1L].
 pub fn solution_groups() -> Vec<Vec<usize>> {
+    groups_for(&endmembers())
+}
+
+/// The solution groups resolved against a specific endmember list (used by
+/// [`solution_groups`] and by [`active_system`] for the CO2-free reduction,
+/// where the endmember indices differ from the global list).
+fn groups_for(ems: &[Endmember]) -> Vec<Vec<usize>> {
+    let at = |name: &str| {
+        ems.iter()
+            .position(|e| e.name == name)
+            .unwrap_or_else(|| panic!("no endmember {name}"))
+    };
     vec![
-        vec![idx("albite"), idx("anorthite"), idx("sanidine")],
+        vec![at("albite"), at("anorthite"), at("sanidine")],
         vec![
-            idx("enstatite"),
-            idx("diopside"),
-            idx("hedenbergite"),
-            idx("jadeite"),
+            at("enstatite"),
+            at("diopside"),
+            at("hedenbergite"),
+            at("jadeite"),
         ],
-        vec![idx("forsterite"), idx("fayalite")],
-        vec![idx("pyrope"), idx("almandine"), idx("grossular")],
-        vec![idx("phlogopite"), idx("annite")],
-        vec![idx("zoisite"), idx("clinozoisite")],
-        vec![idx("tremolite"), idx("gedrite")],
+        vec![at("forsterite"), at("fayalite")],
+        vec![at("pyrope"), at("almandine"), at("grossular")],
+        vec![at("phlogopite"), at("annite")],
+        vec![at("zoisite"), at("clinozoisite")],
+        vec![at("tremolite"), at("gedrite")],
         vec![
-            idx("melt-quartz"),
-            idx("melt-silica"),
-            idx("melt-wollastonite"),
-            idx("melt-forsterite"),
-            idx("melt-fayalite"),
-            idx("melt-jadeite"),
-            idx("melt-K-feldspar"),
-            idx("melt-Ca-tschermaks"),
-            idx("melt-H2O"),
+            at("melt-quartz"),
+            at("melt-silica"),
+            at("melt-wollastonite"),
+            at("melt-forsterite"),
+            at("melt-fayalite"),
+            at("melt-jadeite"),
+            at("melt-K-feldspar"),
+            at("melt-Ca-tschermaks"),
+            at("melt-H2O"),
         ],
     ]
+}
+
+/// The thermodynamic system actually active for a bulk composition.
+///
+/// CO2 is a full component, but carrying the tenth dimension through every
+/// LP makes CO2-free equilibria (the demo bulks, most of the validation set)
+/// combinatorially expensive (C(n,10) instead of C(n,9)) for a dimension that
+/// is degenerate there. [`active_system`] therefore drops the CO2 dimension
+/// and the CO2-bearing endmembers (the carbonates and the CO2 fluid) whenever
+/// the bulk carries no CO2, and keeps them for CO2-bearing bulks. The reduced
+/// bulk, composition matrix, group indices and endmember subset are all
+/// consistent, so the solver runs unchanged on either.
+pub struct ActiveSystem {
+    pub endmembers: Vec<Endmember>,
+    /// Composition matrix `a[comp][end]`, `comp` in `0..bulk.len()`.
+    pub matrix: Vec<Vec<f64>>,
+    pub groups: Vec<Vec<usize>>,
+    pub models: Vec<SolutionModel>,
+    /// Bulk reduced to the active component basis.
+    pub bulk: Vec<f64>,
+}
+
+impl ActiveSystem {
+    /// Gibbs energies (J/mol) of the active endmembers at T (K), P (Pa), with
+    /// the [`LIQUID_MIN_T_K`] liquid suppression.
+    pub fn gibbs_at(&self, t_kelvin: f64, p_pascal: f64) -> Vec<f64> {
+        self.endmembers
+            .iter()
+            .map(|em| {
+                let liquid = em.code.ends_with('L') && em.code != "w";
+                if liquid && t_kelvin < liquid_min_stability_t(em) {
+                    1e12
+                } else {
+                    em.gibbs_j_mol(t_kelvin, p_pascal)
+                }
+            })
+            .collect()
+    }
+
+    /// Indices of the pure (ungrouped) endmembers — the leading columns.
+    pub fn pure_columns(&self) -> Vec<usize> {
+        let mut in_group = vec![false; self.endmembers.len()];
+        for g in &self.groups {
+            for &j in g {
+                in_group[j] = true;
+            }
+        }
+        (0..self.endmembers.len()).filter(|j| !in_group[*j]).collect()
+    }
+
+    /// Report phases: solution phases by group name with total amounts, pure
+    /// endmembers by name.
+    pub fn phase_report(&self, sol: &crate::solver::SolvSolution) -> Vec<(String, f64)> {
+        let names = solution_group_names();
+        let pure = self.pure_columns();
+        let mut out: Vec<(String, f64)> = Vec::new();
+        for (pi, &j) in pure.iter().enumerate() {
+            if sol.amounts[pi] > 1e-9 {
+                out.push((self.endmembers[j].name.to_string(), sol.amounts[pi]));
+            }
+        }
+        for (k, name) in names.iter().enumerate() {
+            let amt: f64 = sol
+                .amounts
+                .iter()
+                .zip(sol.col_group.iter())
+                .filter(|(_, &g)| g == k as i64)
+                .map(|(&amt, _)| amt)
+                .sum();
+            if amt > 1e-9 {
+                out.push((name.to_string(), amt));
+            }
+        }
+        out
+    }
+}
+
+/// Build the active system for a full (10-component) bulk composition.
+/// See [`ActiveSystem`].
+pub fn active_system(bulk_full: &[f64]) -> ActiveSystem {
+    let co2 = OXIDES.len() - 1;
+    let co2_active = bulk_full.len() > co2 && bulk_full[co2] > 1e-12;
+    let all = endmembers();
+    let (ems, m): (Vec<Endmember>, usize) = if co2_active {
+        (all, OXIDES.len())
+    } else {
+        (
+            all.into_iter()
+                .filter(|e| !matches!(e.code, "cc" | "dol" | "sid" | "co2"))
+                .collect(),
+            OXIDES.len() - 1,
+        )
+    };
+    let mut matrix = vec![vec![0.0f64; ems.len()]; m];
+    for (j, em) in ems.iter().enumerate() {
+        let col = em.oxide_column();
+        for i in 0..m {
+            matrix[i][j] = col[i];
+        }
+    }
+    let groups = groups_for(&ems);
+    let models = solution_models();
+    let bulk = if co2_active {
+        bulk_full.to_vec()
+    } else {
+        bulk_full[..m].to_vec()
+    };
+    ActiveSystem {
+        endmembers: ems,
+        matrix,
+        groups,
+        models,
+        bulk,
+    }
 }
 
 /// Asymmetric (van-Laar / Redlich-Kister) solution model with site-based
@@ -952,13 +1158,23 @@ pub fn bulk_from_wt_pct(pairs: &[(String, f64)]) -> Result<Vec<f64>, String> {
     Ok(bulk)
 }
 
-/// Gibbs energies (J/mol) of every endmember at T (K) and P (Pa).
-/// The liquid equation of state (HP_TMTL on the ds6 liquid parameters) is
-/// fitted from ~800 K upward; below that the extrapolation is so stable that
-/// a 2 wt% H2O andesite would melt at 500 C. Liquids are therefore removed
-/// from the column set below LIQUID_MIN_T_K and the solidus floor is set by
-/// the solid-solid transitions instead. Documented in docs/CALIBRATION.md.
+/// The HP_TMTL liquid equation of state (ds6 liquid parameters) is calibrated
+/// from ~800 K upward; below that its exponential thermal-reference
+/// extrapolation is so stable that volatile-bearing liquids appear to melt
+/// rock at ~500 C. [`liquid_min_stability_t`] expresses this EoS validity
+/// floor per endmember (the T4 principled low-temperature guard); all current
+/// liquids share the calibration floor. Documented in docs/CALIBRATION.md.
 pub const LIQUID_MIN_T_K: f64 = 800.0;
+
+/// Minimum stability temperature (K) of a liquid endmember: the HP_TMTL EoS
+/// calibration floor, below which the liquid is suppressed out of the column
+/// set (its Gibbs is replaced by a large positive value) and the solidus is
+/// set by the solid-solid transitions instead. Exposed per endmember so
+/// individual liquids can be given a fitted minimum-stability temperature as
+/// they are validated; every liquid currently shares the EoS floor.
+pub fn liquid_min_stability_t(_em: &Endmember) -> f64 {
+    LIQUID_MIN_T_K
+}
 
 pub fn gibbs_at(t_kelvin: f64, p_pascal: f64) -> Vec<f64> {
     dataset()
@@ -966,7 +1182,7 @@ pub fn gibbs_at(t_kelvin: f64, p_pascal: f64) -> Vec<f64> {
         .iter()
         .map(|em| {
             let liquid = em.code.ends_with('L') && em.code != "w";
-            if t_kelvin < LIQUID_MIN_T_K && liquid {
+            if liquid && t_kelvin < liquid_min_stability_t(em) {
                 1e12
             } else {
                 em.gibbs_j_mol(t_kelvin, p_pascal)
@@ -982,21 +1198,19 @@ pub fn equilibrium(
     t_kelvin: f64,
     p_pascal: f64,
 ) -> Result<(crate::solver::SolvSolution, Vec<(String, f64)>), String> {
-    let matrix = composition_matrix();
-    let c = gibbs_at(t_kelvin, p_pascal);
-    let groups = solution_groups();
-    let models = solution_models();
+    let sys = active_system(bulk);
+    let c = sys.gibbs_at(t_kelvin, p_pascal);
     let sol = crate::solver::minimize_solutions(
-        &matrix,
-        bulk,
+        &sys.matrix,
+        &sys.bulk,
         &c,
-        &groups,
-        &models,
+        &sys.groups,
+        &sys.models,
         t_kelvin,
         p_pascal,
         None,
     )?;
-    let phases = phase_report(&sol);
+    let phases = sys.phase_report(&sol);
     Ok((sol, phases))
 }
 
@@ -1006,8 +1220,17 @@ mod tests {
 
     #[test]
     fn oxide_vectors_are_positive_and_balanced() {
-        // pure oxide phases (not silicates) are exempt from the silicate check
-        const NON_SILICATES: [&str; 3] = ["water", "rutile", "ilmenite"];
+        // pure oxide / carbonate / molecular phases (not silicates) are exempt
+        // from the silicate check
+        const NON_SILICATES: [&str; 7] = [
+            "water",
+            "rutile",
+            "ilmenite",
+            "calcite",
+            "dolomite",
+            "siderite",
+            "carbon dioxide",
+        ];
         for em in endmembers() {
             let col = em.oxide_column();
             for v in col {
