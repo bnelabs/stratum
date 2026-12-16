@@ -3899,7 +3899,7 @@ checksum = "a2eb9349b6444b326872e140eb1cf5e7c522154d69e7a0ffb0fb81c06b37543f"
 
 [[package]]
 name = "stratum-cli"
-version = "1.0.0"
+version = "0.4.0"
 dependencies = [
  "serde_json",
  "stratum-core",
@@ -3911,7 +3911,7 @@ dependencies = [
 
 [[package]]
 name = "stratum-core"
-version = "1.0.0"
+version = "0.4.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -3920,7 +3920,7 @@ dependencies = [
 
 [[package]]
 name = "stratum-data"
-version = "1.0.0"
+version = "0.4.0"
 dependencies = [
  "png 0.17.16",
  "serde",
@@ -3933,7 +3933,7 @@ dependencies = [
 
 [[package]]
 name = "stratum-gui"
-version = "1.0.0"
+version = "0.4.0"
 dependencies = [
  "eframe",
  "egui",
@@ -3944,7 +3944,7 @@ dependencies = [
 
 [[package]]
 name = "stratum-paper"
-version = "1.0.0"
+version = "0.4.0"
 dependencies = [
  "serde_json",
  "stratum-core",
@@ -3954,7 +3954,7 @@ dependencies = [
 
 [[package]]
 name = "stratum-sim"
-version = "1.0.0"
+version = "0.4.0"
 dependencies = [
  "serde_json",
  "sha2",
@@ -3965,7 +3965,7 @@ dependencies = [
 
 [[package]]
 name = "stratum-view"
-version = "1.0.0"
+version = "0.4.0"
 dependencies = [
  "png 0.17.16",
  "serde",
@@ -3974,14 +3974,14 @@ dependencies = [
 
 [[package]]
 name = "stratum-viz"
-version = "1.0.0"
+version = "0.4.0"
 dependencies = [
  "stratum-core",
 ]
 
 [[package]]
 name = "stratum-web"
-version = "1.0.0"
+version = "0.4.0"
 dependencies = [
  "js-sys",
  "serde_json",
