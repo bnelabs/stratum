@@ -29,6 +29,10 @@ struct App {
     title: String,
     show_globe: bool,
     globe: Option<ColorImage>,
+    /// Screenshot mode (`--screenshot`): sender for the captured frame and
+    /// the rendered-frame counter that schedules the capture and the close.
+    shot_tx: Option<std::sync::mpsc::Sender<ColorImage>>,
+    frame: u32,
 }
 
 fn color_image_from_rgb(w: usize, h: usize, rgb: &[u8]) -> ColorImage {
@@ -162,6 +166,30 @@ impl App {
 
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // Screenshot mode: request a capture of the next frame (the globe/map
+        // and its texture are up by then), pick the reply out of the input
+        // events, hand it to the caller and close so the process exits.
+        if self.shot_tx.is_some() {
+            self.frame += 1;
+            if self.frame == 2 {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::UserData::new(
+                    0u32,
+                )));
+            }
+            let mut done = false;
+            for ev in ctx.input(|i| i.events.clone()) {
+                if let egui::Event::Screenshot { image, .. } = ev {
+                    if let Some(tx) = self.shot_tx.take() {
+                        let _ = tx.send((*image).clone());
+                    }
+                    done = true;
+                    break;
+                }
+            }
+            if done || self.frame >= 30 {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+        }
         egui::SidePanel::left("layers").resizable(true).show(&ctx, |ui| {
             ui.heading("stratum");
             ui.separator();
@@ -313,9 +341,28 @@ impl eframe::App for App {
 }
 
 fn main() {
-    let want_globe = std::env::args().any(|a| a == "--globe");
-    let path = std::env::args().nth(1).unwrap_or_else(|| {
-        eprintln!("usage: stratum-gui BUNDLE.json");
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let want_globe = args.iter().any(|a| a == "--globe");
+    let mut shot_path: Option<String> = None;
+    let mut path: Option<String> = None;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--globe" => {}
+            "--screenshot" => {
+                shot_path = args.get(i + 1).cloned();
+                i += 1;
+            }
+            other => {
+                if path.is_none() {
+                    path = Some(other.to_string());
+                }
+            }
+        }
+        i += 1;
+    }
+    let path = path.unwrap_or_else(|| {
+        eprintln!("usage: stratum-gui BUNDLE.json [--globe] [--screenshot OUT.png]");
         std::process::exit(2);
     });
     let json = std::fs::read_to_string(&path).unwrap_or_else(|e| {
@@ -333,6 +380,8 @@ fn main() {
             .with_title(format!("stratum — {title}")),
         ..Default::default()
     };
+    let (shot_tx, shot_rx) = std::sync::mpsc::channel();
+    let want_shot = shot_path.is_some();
     let _ = eframe::run_native(
         "stratum",
         opts,
@@ -343,7 +392,35 @@ fn main() {
                 title: title.clone(),
                 show_globe: want_globe,
                 globe: None,
+                shot_tx: if want_shot {
+                    Some(shot_tx.clone())
+                } else {
+                    None
+                },
+                frame: 0,
             }))
         }),
     );
+    if let Some(p) = shot_path {
+        match shot_rx.recv_timeout(std::time::Duration::from_secs(60)) {
+            Ok(img) => {
+                let w = img.size[0];
+                let h = img.size[1];
+                let mut rgb = Vec::with_capacity(w * h * 3);
+                for c in &img.pixels {
+                    rgb.push(c[0]);
+                    rgb.push(c[1]);
+                    rgb.push(c[2]);
+                }
+                match stratum_view::encode_png_rgb(w, h, &rgb) {
+                    Ok(png) => match std::fs::write(&p, png) {
+                        Ok(()) => eprintln!("wrote {p} ({w}x{h})"),
+                        Err(e) => eprintln!("write {p}: {e}"),
+                    },
+                    Err(e) => eprintln!("encode png: {e}"),
+                }
+            }
+            Err(e) => eprintln!("screenshot: {e}"),
+        }
+    }
 }

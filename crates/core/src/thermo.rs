@@ -100,7 +100,7 @@ fn display(code: &str) -> &'static str {
 #[derive(Clone)]
 pub struct Endmember {
     pub name: &'static str,
-    code: &'static str,
+    pub code: &'static str,
     /// true for the ideal-gas fluid phase
     fluid: bool,
     /// true for liquid endmembers (HP_TMTL equation of state)
@@ -598,14 +598,15 @@ fn groups_for(ems: &[Endmember]) -> Vec<Vec<usize>> {
 
 /// The thermodynamic system actually active for a bulk composition.
 ///
-/// CO2 is a full component, but carrying the tenth dimension through every
-/// LP makes CO2-free equilibria (the demo bulks, most of the validation set)
-/// combinatorially expensive (C(n,10) instead of C(n,9)) for a dimension that
-/// is degenerate there. [`active_system`] therefore drops the CO2 dimension
-/// and the CO2-bearing endmembers (the carbonates and the CO2 fluid) whenever
-/// the bulk carries no CO2, and keeps them for CO2-bearing bulks. The reduced
-/// bulk, composition matrix, group indices and endmember subset are all
-/// consistent, so the solver runs unchanged on either.
+/// Carrying every component through every LP makes equilibria that lack a
+/// component combinatorially expensive (C(n,10) instead of C(n,8)) for
+/// dimensions that are degenerate there. [`active_system`] therefore drops the
+/// components a bulk carries none of — and that no solution-group member
+/// carries, so the groups and their activity models stay intact — together
+/// with the pure endmembers carrying them (the carbonates and CO2 fluid for a
+/// CO2-free bulk; rutile, ilmenite and titanite for a TiO2-free one). The
+/// reduced bulk, composition matrix, group indices and endmember subset are
+/// all consistent, so the solver runs unchanged on either basis.
 pub struct ActiveSystem {
     pub endmembers: Vec<Endmember>,
     /// Composition matrix `a[comp][end]`, `comp` in `0..bulk.len()`.
@@ -614,6 +615,10 @@ pub struct ActiveSystem {
     pub models: Vec<SolutionModel>,
     /// Bulk reduced to the active component basis.
     pub bulk: Vec<f64>,
+    /// Indices into the full [`OXIDES`] basis of the active components, in the
+    /// order they appear in [`Self::matrix`] / [`Self::bulk`], for consumers
+    /// that need full-basis quantities (e.g. molar masses).
+    pub active_comp: Vec<usize>,
 }
 
 impl ActiveSystem {
@@ -674,39 +679,53 @@ impl ActiveSystem {
 /// Build the active system for a full (10-component) bulk composition.
 /// See [`ActiveSystem`].
 pub fn active_system(bulk_full: &[f64]) -> ActiveSystem {
-    let co2 = OXIDES.len() - 1;
-    let co2_active = bulk_full.len() > co2 && bulk_full[co2] > 1e-12;
+    let tol = 1e-12;
     let all = endmembers();
-    let (ems, m): (Vec<Endmember>, usize) = if co2_active {
-        (all, OXIDES.len())
-    } else {
-        (
-            all.into_iter()
-                .filter(|e| !matches!(e.code, "cc" | "dol" | "sid" | "co2"))
-                .collect(),
-            OXIDES.len() - 1,
-        )
-    };
+    // A component joins the active basis when the bulk carries it, or when any
+    // solution-group member carries it (so the group and its activity model
+    // stay intact). Trace components that the bulk carries none of and that no
+    // group member carries — TiO2 and CO2 for a typical silicate bulk — are
+    // dropped, along with the pure endmembers carrying them.
+    let groups_full = groups_for(&all);
+    let mut active_comp: Vec<usize> = Vec::new();
+    for i in 0..OXIDES.len() {
+        let carried = bulk_full.get(i).copied().unwrap_or(0.0) > tol;
+        let in_group = groups_full
+            .iter()
+            .flatten()
+            .any(|&j| all[j].oxide_column()[i].abs() > tol);
+        if carried || in_group {
+            active_comp.push(i);
+        }
+    }
+    let m = active_comp.len();
+    let ems: Vec<Endmember> = all
+        .into_iter()
+        .filter(|e| {
+            let col = e.oxide_column();
+            (0..OXIDES.len()).all(|i| active_comp.contains(&i) || col[i].abs() <= tol)
+        })
+        .collect();
     let mut matrix = vec![vec![0.0f64; ems.len()]; m];
     for (j, em) in ems.iter().enumerate() {
         let col = em.oxide_column();
-        for i in 0..m {
-            matrix[i][j] = col[i];
+        for (ri, &ci) in active_comp.iter().enumerate() {
+            matrix[ri][j] = col[ci];
         }
     }
     let groups = groups_for(&ems);
     let models = solution_models();
-    let bulk = if co2_active {
-        bulk_full.to_vec()
-    } else {
-        bulk_full[..m].to_vec()
-    };
+    let bulk: Vec<f64> = active_comp
+        .iter()
+        .map(|&ci| bulk_full.get(ci).copied().unwrap_or(0.0))
+        .collect();
     ActiveSystem {
         endmembers: ems,
         matrix,
         groups,
         models,
         bulk,
+        active_comp,
     }
 }
 

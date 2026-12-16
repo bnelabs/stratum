@@ -243,8 +243,9 @@ fn continuation_path(p_pa: f64, t_cs: &[f64]) -> Vec<PathPoint> {
         for (ci, &gr) in sol.col_group.iter().enumerate() {
             if gr == melt_idx && sol.amounts[ci] > 1e-9 {
                 for (i, &v) in sol.col_comp[ci].iter().enumerate() {
-                    let m = v * thermo::MOLAR_MASS[i] * sol.amounts[ci];
-                    ox[i] += m;
+                    let fi = sys.active_comp[i];
+                    let m = v * thermo::MOLAR_MASS[fi] * sol.amounts[ci];
+                    ox[fi] += m;
                     wtot += m;
                 }
             }
@@ -650,6 +651,45 @@ fn bulk_oxides(sol: &stratum_core::solver::SolvSolution) -> Vec<f64> {
                 .sum::<f64>()
         })
         .collect()
+}
+
+#[test]
+fn active_system_drops_inactive_trace_components() {
+    let basalt_pairs: Vec<(String, f64)> = BASALT
+        .iter()
+        .map(|&(n, w)| (n.to_string(), w))
+        .collect();
+    // A TiO2- and CO2-free bulk runs on the 8-oxide basis: both trace
+    // dimensions drop, the solution groups stay intact and the Ti-oxide and
+    // carbonate endmembers are removed.
+    let sys = thermo::active_system(&thermo::bulk_from_wt_pct(&basalt_pairs).unwrap());
+    assert_eq!(
+        sys.bulk.len(),
+        8,
+        "TiO2/CO2-free bulk should use the 8-oxide basis"
+    );
+    assert_eq!(sys.active_comp, vec![0usize, 1, 2, 3, 4, 5, 6, 7]);
+    assert_eq!(sys.groups.len(), 8, "all solution groups stay intact");
+    assert!(sys.endmembers.iter().all(|e| !matches!(
+        e.code,
+        "ru" | "ilm" | "sph" | "cc" | "dol" | "sid" | "co2"
+    )));
+    // A CO2-bearing bulk keeps the CO2 dimension (and the carbonates); the
+    // TiO2 dimension still drops when the bulk carries no TiO2.
+    let mut co2_pairs = basalt_pairs.clone();
+    co2_pairs.push(("CO2".to_string(), 5.0));
+    let sys2 = thermo::active_system(&thermo::bulk_from_wt_pct(&co2_pairs).unwrap());
+    assert_eq!(sys2.bulk.len(), 9);
+    assert!(sys2.active_comp.contains(&9usize), "CO2 stays active");
+    assert!(!sys2.active_comp.contains(&8usize), "TiO2 still drops");
+    assert!(
+        sys2.endmembers.iter().any(|e| e.code == "cc"),
+        "calcite kept with CO2"
+    );
+    assert!(
+        sys2.endmembers.iter().all(|e| e.code != "ru"),
+        "rutile still dropped"
+    );
 }
 
 /// burnman ig51G25 reference values for the stratum solution models, computed

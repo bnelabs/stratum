@@ -36,14 +36,26 @@ USGS seismicity, plate boundaries, layer toggles all render).
 ```
 stratum-gui bundle.json          # map view
 stratum-gui bundle.json --globe  # start on the globe
+stratum-gui bundle.json --globe --screenshot out.png   # capture one frame + exit
 ```
 
 - `crates/gui`: egui + eframe (winit/wgpu). Side panel toggles layers;
   central panel shows the first visible raster layer as an equirectangular
   backdrop with point/polyline overlays in bundle space; "render globe"
   switches to the software orthographic globe.
-- Verified headless on the build server under Xvfb with `import -window
-  root` screenshots (both map and globe views).
+- `--screenshot OUT.png` requests a single rendered frame through egui's
+  `ViewportCommand::Screenshot` (egui 0.31 delivers it as
+  `Event::Screenshot`), encodes it with `stratum_view::encode_png_rgb` and
+  closes the window, so a real-GPU capture is scriptable with no screen
+  interaction.
+- **Verified on a real GPU machine: an Apple M1, macOS 27.2, Metal 4.** The
+  egui/wgpu window renders through the Metal backend; the captured map and
+  globe views are committed as [`gui-map.png`](gui-map.png) and
+  [`gui-globe.png`](gui-globe.png) (2360×1498, Retina 2×). The machine is an
+  Apple M1 (8-core, 16 GiB) running macOS 27.2 with Metal 4; this closes the
+  v0.3 gap "the egui GUI has never run on a real GPU machine." It was
+  previously also verified headless on the build server under Xvfb with
+  `import -window root`.
 
 ## 3. Headless globe renderer (`stratum globe`)
 

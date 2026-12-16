@@ -82,7 +82,7 @@ fn run_whole_rock_pt(assay: &WholeRockAssay, path: &PtPath) -> Result<Value, Str
                 let mm: f64 = sol.col_comp[ci]
                     .iter()
                     .enumerate()
-                    .map(|(i, &v)| v * stratum_core::thermo::MOLAR_MASS[i])
+                    .map(|(i, &v)| v * stratum_core::thermo::MOLAR_MASS[sys.active_comp[i]])
                     .sum();
                 melt_wt += sol.amounts[ci] * mm;
             }
@@ -199,28 +199,43 @@ pub fn run_study(doc: &StudyDoc, out_dir: &Path) -> Result<Bundle, String> {
         layer_store.insert(spec.id.clone(), value);
     }
 
-    // 2. run analyses
+    // 2. run analyses. The whole-rock paths are independent equilibrium
+    //    calculations with no shared state, so run them concurrently on
+    //    separate threads (each path's LP is itself multi-threaded; the OS
+    //    timeslices the oversubscription). Results and receipts stay in
+    //    document order.
+    let analysis_outcomes: Vec<Result<Value, String>> = std::thread::scope(|scope| {
+        let mut handles = Vec::with_capacity(doc.analyses.len());
+        for analysis in doc.analyses.iter() {
+            handles.push(scope.spawn(move || match analysis {
+                Analysis::WholeRockPt { assay, path, .. } => run_whole_rock_pt(assay, path),
+            }));
+        }
+        handles
+            .into_iter()
+            .map(|h| h.join().expect("analysis thread panicked"))
+            .collect()
+    });
     let mut results: serde_json::Map<String, Value> = serde_json::Map::new();
-    for analysis in &doc.analyses {
-        match analysis {
+    for (idx, outcome) in analysis_outcomes.into_iter().enumerate() {
+        let result = outcome?;
+        let (id, assay, path) = match &doc.analyses[idx] {
             Analysis::WholeRockPt {
                 id,
-                label: _,
                 assay,
                 path,
-            } => {
-                let result = run_whole_rock_pt(assay, path)?;
-                receipts.push(make_receipt(
-                    id,
-                    "stratum-gibbs/1",
-                    "analysis",
-                    &json!({ "assay": assay, "path": path }),
-                    &result,
-                    "whole-rock equilibrium path",
-                ));
-                results.insert(id.clone(), result);
-            }
-        }
+                ..
+            } => (id, assay, path),
+        };
+        receipts.push(make_receipt(
+            id,
+            "stratum-gibbs/1",
+            "analysis",
+            &json!({ "assay": assay, "path": path }),
+            &result,
+            "whole-rock equilibrium path",
+        ));
+        results.insert(id.clone(), result);
     }
 
     // 3. render figures

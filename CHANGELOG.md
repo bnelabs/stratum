@@ -1,5 +1,27 @@
 # Changelog
 
+## Unreleased — T5: performance and the real-GPU GUI
+
+Makes the workbench pleasant and proves the desktop viewer on hardware.
+
+- **Conditional component basis.** `active_system` now drops every component a
+  bulk carries none of *and* that no solution-group member carries (TiO2 and
+  CO2 for a typical silicate bulk), together with the pure endmembers carrying
+  them, so the exact LP runs on the smallest faithful basis. The demo bulks are
+  TiO2-/CO2-free, so dropping those dimensions cuts the per-point LP from
+  C(22,9) to C(19,8) basis subsets.
+- **Parallel analyses.** The independent whole-rock paths run concurrently on
+  separate threads (`std::thread::scope`, no new deps); results and receipts
+  stay in document order.
+- **Demo ≤ 4 min.** The bundled study completes in ~2.6 min on the build server
+  (was ~14 min); `stratum verify` stays 17/17.
+- **Real-GPU GUI.** `stratum-gui` gained `--screenshot OUT.png` (one rendered
+  frame through egui's `ViewportCommand::Screenshot`, encoded with
+  `stratum_view::encode_png_rgb`, then exit). Verified on an Apple M1 (Metal):
+  map and globe captures are committed under `docs/` and the machine is
+  described in `docs/VIEWERS.md`.
+- Validation suite re-run green: 12/12 anchors, ~5× faster (212 s vs 1081 s).
+
 ## v0.4.0
 
 Gap-closing sprints T1–T4 (see docs/ROADMAP.md), closing the v0.3 gaps.
