@@ -25,11 +25,14 @@ receipts for every number that ends up in a paper.
   strip layouts, DEFLATE and predictor-2 compression, 8/16/32-bit samples).
 - **Thermodynamics that come from the literature.** THERMOCALC ds6.36
   endmember data (H18-corrected, as distributed in burnman) embedded in the
-  binary, HP2011 Gibbs energies, subregular solution models for feldspar,
-  clinopyroxene, olivine, garnet, biotite and melt, and a two-level LP +
-  column-generation minimiser that lets melt nucleate on a real melting path.
-  Validation anchors against published Al2SiO5, plagioclase-jadeite and
-  hydrous-basalt solidus behaviour live in `crates/core/tests`.
+  binary, HP2011 Gibbs energies, asymmetric (van-Laar / Redlich–Kister)
+  solution models with site-based (Temkin) ideal mixing for feldspar,
+  clinopyroxene, olivine, garnet, biotite, epidote and amphibole, a real melt
+  activity model (burnman liq_G25w composites), a CoRK CO2 fluid, and a
+  two-level LP + column-generation minimiser that lets melt nucleate on a real
+  melting path. Validation anchors against published Al2SiO5,
+  plagioclase-jadeite, garnet–biotite Kd, decarbonation and hydrous-basalt
+  solidus behaviour live in `crates/core/tests`.
   See [docs/CALIBRATION.md](docs/CALIBRATION.md).
 - **A study is a document.** A `StudyDoc` JSON lists layers, analyses
   (whole-rock P–T paths, phase diagrams), figures and a paper spec. Running
@@ -40,8 +43,9 @@ receipts for every number that ends up in a paper.
   live seismicity over satellite backdrops, phase-amount charts, melting
   curves, and a provenance appendix.
 - **Viewers for humans.** A WASM canvas viewer served by an ~80-line static
-  server, a native egui window, and a headless software orthographic globe
-  renderer. See [docs/VIEWERS.md](docs/VIEWERS.md).
+  server, a native egui window verified on a real GPU (Apple M1 / Metal), and a
+  headless software orthographic globe renderer.
+  See [docs/VIEWERS.md](docs/VIEWERS.md).
 - **An interface for agents.** `stratum mcp` speaks MCP over stdio; the MCP
   tool surface and `stratum verify` expose study state and provenance as
   data. No Python, no Jupyter, no server stack: one static binary.
@@ -50,7 +54,7 @@ receipts for every number that ends up in a paper.
 
 ```
 cargo build --release --workspace
-./target/release/stratum demo --out out/demo     # 7 layers, 2 analyses, 6 figures, 15 receipts, ~9 min
+./target/release/stratum demo --out out/demo     # 8 layers, 2 analyses, 7 figures, 17 receipts, ~2.6 min
 ./target/release/stratum verify out/demo
 ./target/release/stratum paper out/demo --out out/demo/paper.pdf
 ./target/release/stratum mcp                     # MCP stdio server
@@ -74,17 +78,31 @@ cargo build --release --workspace
 
 ## Honest limitations
 
-- Melt is ideal-mixing; solid solutions carry only symmetric binary
-  subregular W (no asymmetric Redlich–Kister, no ternary terms).
-- 34-endmember subset of ds6.36: no amphibole/epidote/Ti–Cr–Mn phases.
-- PS1994 water EOS validity ~500–1700 K, ≲5 GPa; liquids suppressed below
-  800 K.
+- The melt activity model is a truncated burnman liq_G25w (9 of 12 endmembers;
+  the hm/ek/ti liquids are deferred), which over-stabilises melt by ~11–15
+  kJ/mol at basaltic composition and pushes the sustained solidus high.
+- H2O and CO2 are separate pure fluid phases; H2O–CO2 mixing is not modelled.
+- Cr2O3 and MnO are outside the component basis (rank-deficiency is handled
+  for TiO2/CO2, not for Cr/Mn).
+- Epidote and amphibole enter as ideal joins: the ig51 ep_H11 / amp_G16 models
+  need Fe3+/Na/K/Ti outside the Fe2+ basis stratum carries.
 - The Smithsonian GVP webservice has been intermittently down (403/HTML), so
   the live volcano feed is NASA EONET; the GVP catalogue is bundled.
-- Element 84 Earth Search hosts no DEM collections; the COG reader is
-  demonstrated on Sentinel-2 bands (Copernicus GLO-30 COGs use a
-  floating-point predictor this reader does not yet undo).
-- The GUI has never run on a real GPU machine; it is verified headless.
+- The decarbonation anchor reproduces the burnman/cork reference within ±50 °C
+  but lands ~43 °C low (a calcite/quartz high-temperature EoS discrepancy).
+- macos x86_64 is a documented release gap (no rustup on the Mac, no osxcross
+  on the server); see [docs/RELEASES.md](docs/RELEASES.md).
+
+## Documentation
+
+- [docs/TUTORIAL.md](docs/TUTORIAL.md) — a worked example from STAC search to
+  compiled paper, with the receipt chain explained.
+- [docs/VIEWERS.md](docs/VIEWERS.md) — the wasm, native and headless viewers;
+  the real-GPU (Apple M1) verification and captures.
+- [docs/RELEASES.md](docs/RELEASES.md) — the release matrix, SHA-256 sums and
+  the macos x86_64 gap.
+- [docs/CALIBRATION.md](docs/CALIBRATION.md) — the thermodynamic models and
+  their validation anchors.
 
 ## License
 

@@ -37,3 +37,22 @@ globe DIR:
 # static server for the wasm viewer over a bundle
 serve DIR:
     CARGO_TARGET_DIR=target cargo run --release -p stratum-cli -- serve {{DIR}} --web web
+
+# no-CI pipeline. There are no CI minutes, so this is the release gate and it
+# is run by hand on BOTH machines (the build server and the Mac): release build
+# + full test suite + the end-to-end demo + receipt verification.
+ci:
+    CARGO_TARGET_DIR=target cargo build --release --workspace
+    CARGO_TARGET_DIR=target cargo test --release --workspace
+    CARGO_TARGET_DIR=target cargo run --release -p stratum-cli -- demo --out out/demo
+    CARGO_TARGET_DIR=target cargo run --release -p stratum-cli -- verify out/demo
+
+# build the release matrix on this machine and hash every binary into dist/.
+# linux-aarch64 cross-compiles here (needs the aarch64-linux-gnu linker); the
+# mac targets must be built on a Mac (Homebrew rust is host-arch only). The
+# mac-x86_64 target is a documented gap (no rustup to add the x86_64 std).
+release:
+    mkdir -p dist
+    cargo build --release -p stratum-cli
+    cp target/release/stratum dist/stratum-{{ARCH}}
+    shasum -a 256 dist/stratum-{{ARCH}} >> dist/SHA256SUMS.txt

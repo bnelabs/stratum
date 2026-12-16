@@ -1,6 +1,10 @@
 # Changelog
 
-## Unreleased — T5: performance and the real-GPU GUI
+## v1.0.0
+
+Performance, the real-GPU GUI and release engineering (T5–T6).
+
+### T5: performance and the real-GPU GUI
 
 Makes the workbench pleasant and proves the desktop viewer on hardware.
 
@@ -21,6 +25,17 @@ Makes the workbench pleasant and proves the desktop viewer on hardware.
   map and globe captures are committed under `docs/` and the machine is
   described in `docs/VIEWERS.md`.
 - Validation suite re-run green: 12/12 anchors, ~5× faster (212 s vs 1081 s).
+
+### T6: release engineering and documentation finish
+
+- **Release matrix.** linux-x86_64, linux-aarch64 (cross) and macos aarch64
+  binaries built and SHA-256 hashed (docs/RELEASES.md); macos x86_64 is a
+  documented gap (no rustup on the Mac, no osxcross on the server).
+- **`just ci` / `just release`.** The no-CI pipeline (build + test + demo +
+  verify) and a matrix-build recipe, run by hand on both machines.
+- **docs/TUTORIAL.md.** A worked example from `stratum stac` to a compiled
+  paper with the receipt chain explained.
+- README refreshed; workspace version 1.0.0; tagged v1.0.0.
 
 ## v0.4.0
 
