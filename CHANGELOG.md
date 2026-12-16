@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased — real-world validation, agent review, public-data metadata
+
+- **Real-world case validation** (`crates/core/tests/realworld.rs`,
+  `docs/REALWORLD.md`): MORB assemblage/solidus, eclogite plagioclase-out,
+  marble decarbonation and Barrovian pelite kyanite→sillimanite, pattern-
+  validated against the literature with honest discrepancies recorded.
+- **Agent quality review** (`docs/AGENT_REVIEW.md`): an independent agy review
+  of the workspace, triaged into actionable vs verify-vs-defer items.
+- **Public-data metadata on the map**: every layer now carries
+  source/endpoint/license/sha256 metadata end-to-end (pinned layer JSON →
+  packed bundle → viewers); the GUI shows a click-to-select layer metadata
+  panel; `docs/DATA.md` catalogues every public source and its terms.
+
 ## v1.0.0
 
 Performance, the real-GPU GUI and release engineering (T5–T6).

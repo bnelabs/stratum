@@ -15,6 +15,11 @@ use serde_json::Value;
 struct GuiLayer {
     id: String,
     title: String,
+    citation: String,
+    source: String,
+    endpoint: String,
+    license: String,
+    sha256: String,
     color: Color32,
     points: Vec<(f64, f64)>,
     polylines: Vec<Vec<(f64, f64)>>,
@@ -27,6 +32,7 @@ struct App {
     layers: Vec<GuiLayer>,
     visible: Vec<bool>,
     title: String,
+    selected: Option<usize>,
     show_globe: bool,
     globe: Option<ColorImage>,
     /// Screenshot mode (`--screenshot`): sender for the captured frame and
@@ -90,6 +96,31 @@ fn load_bundle(json: &str) -> Result<(String, Vec<GuiLayer>), String> {
             id: l.get("id").and_then(|v| v.as_str()).unwrap_or("?").to_string(),
             title: l
                 .get("title")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string(),
+            citation: l
+                .get("citation")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string(),
+            source: l
+                .get("source")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string(),
+            endpoint: l
+                .get("endpoint")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string(),
+            license: l
+                .get("license")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string(),
+            sha256: l
+                .get("sha256")
                 .and_then(|v| v.as_str())
                 .unwrap_or("")
                 .to_string(),
@@ -199,9 +230,37 @@ impl eframe::App for App {
                 } else {
                     layer.title.clone()
                 };
-                ui.checkbox(&mut self.visible[i], label);
+                ui.horizontal(|ui| {
+                    ui.checkbox(&mut self.visible[i], "");
+                    if ui
+                        .selectable_label(self.selected == Some(i), &label)
+                        .clicked()
+                    {
+                        self.selected = Some(i);
+                    }
+                });
             }
             ui.separator();
+            if let Some(i) = self.selected {
+                let l = &self.layers[i];
+                ui.heading("layer metadata");
+                ui.separator();
+                ui.label(format!("id: {}", l.id));
+                ui.label(format!("source: {}", l.source));
+                ui.label(format!("endpoint: {}", l.endpoint));
+                ui.label(format!("license: {}", l.license));
+                if !l.sha256.is_empty() {
+                    ui.label(format!("sha256: {}", l.sha256));
+                }
+                if let Some((w, s, e, n)) = l.bbox {
+                    ui.label(format!("bbox: {w:.2}, {s:.2}, {e:.2}, {n:.2}"));
+                }
+                if !l.citation.is_empty() {
+                    ui.separator();
+                    ui.label(egui::RichText::new(&l.citation).small());
+                }
+                ui.separator();
+            }
             if ui.button("render globe").clicked() {
                 self.show_globe = true;
                 self.ensure_globe();
@@ -390,6 +449,13 @@ fn main() {
                 layers: layers.clone(),
                 visible,
                 title: title.clone(),
+                // in screenshot mode, pre-select the first layer so the
+                // metadata panel is part of the captured artifact
+                selected: if want_shot {
+                    Some(0)
+                } else {
+                    None
+                },
                 show_globe: want_globe,
                 globe: None,
                 shot_tx: if want_shot {

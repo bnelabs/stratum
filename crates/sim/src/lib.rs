@@ -159,10 +159,14 @@ pub fn run_study(doc: &StudyDoc, out_dir: &Path) -> Result<Bundle, String> {
     // 1. resolve and pin every layer
     for spec in &doc.layers {
         let data = stratum_data::load_layer(spec)?;
+        let (source, endpoint, license) = stratum_data::source_meta(&spec.source);
         let value = json!({
             "layer_id": data.layer_id,
             "title": data.title,
             "citation": data.citation,
+            "source": source,
+            "endpoint": endpoint,
+            "license": license,
             "sha256": data.sha256,
             "points": data.points,
             "polylines": data.polylines,

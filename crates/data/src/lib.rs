@@ -44,6 +44,49 @@ pub struct LayerData {
     pub raster_png: Vec<u8>,
 }
 
+/// Extract the host from a URL, for display.
+fn url_host(url: &str) -> String {
+    let rest = url.split_once("//").map(|(_, r)| r).unwrap_or(url);
+    rest.split(['/', ':']).next().unwrap_or(rest).to_string()
+}
+
+/// The (source, endpoint, license) provenance metadata for a layer source.
+///
+/// This travels with the layer into the pinned bundle JSON, the packed viewer
+/// bundle and the viewers, so a reader can see where a dataset came from and
+/// on what terms — the "all meta details" half of keeping every public data
+/// source inside the app instead of sending the reader to its website.
+pub fn source_meta(source: &stratum_core::types::LayerSource) -> (String, String, String) {
+    use stratum_core::types::LayerSource as S;
+    match source {
+        S::Bundled { name } => (
+            format!("bundled catalogue ({name})"),
+            format!("asset {name} compiled into the binary"),
+            "bundled for offline use; see the catalogue's own terms".to_string(),
+        ),
+        S::Live { url, format } => (
+            format!("live API {}", url_host(url)),
+            url.clone(),
+            format!("public {format} API; see provider terms"),
+        ),
+        S::CogDem { url, .. } => (
+            "Copernicus DEM GLO-30 (AWS Open Data)".to_string(),
+            url.clone(),
+            "Copernicus DEM / ESA — open access".to_string(),
+        ),
+        S::Terrarium { .. } => (
+            "AWS Terrain Tiles (Terrarium), SRTM30 hillshade".to_string(),
+            "https://s3.amazonaws.com/elevation-tiles-prod/terrarium".to_string(),
+            "public domain (SRTM elevation)".to_string(),
+        ),
+        S::GibsImagery { .. } => (
+            "NASA GIBS (EOSDIS) truecolor imagery".to_string(),
+            "https://gibs.earthdata.nasa.gov".to_string(),
+            "NASA imagery — public domain".to_string(),
+        ),
+    }
+}
+
 /// Bundled datasets compiled into the binary.
 pub const VOLCANOES_TSV: &str = include_str!("../../../assets/volcanoes.tsv");
 pub const PLATE_BOUNDARIES: &str = include_str!("../../../assets/plate-boundaries.txt");
