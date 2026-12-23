@@ -12,6 +12,7 @@ use stratum_core::{
     types::{Analysis, FigureSpec, PtPath, StudyDoc, WholeRockAssay},
 };
 
+#[derive(Debug)]
 pub struct Bundle {
     pub out_dir: std::path::PathBuf,
     pub receipts: Vec<Receipt>,

@@ -4,6 +4,16 @@ stratum ships as a single `stratum` binary per platform. There are no CI
 minutes, so the release matrix is built by hand on the build server and the Mac
 (`just release` / `just ci`) and the binaries are uploaded with `gh`.
 
+## Current state: v1.1.0-wip (WIP, not a full release)
+
+The workspace version carries the `1.1.0-wip` pre-release suffix while the
+sprint series lands; semver is bumped per change class (fixes = patch, new
+behaviour = minor) and the suffix is dropped only when a full release is cut
+with tags and the matrix below extended. Linux release binaries are built and
+hashed on the build server (`just release`); the macOS leg still requires the
+Mac (documented gap). No `v1.1.0` tag exists yet — the last tagged release is
+v1.0.0.
+
 ## v1.0.0 release matrix
 
 | target        | triple                       | built on                                  |

@@ -363,3 +363,99 @@ fn verify_bundle(dir: &std::path::Path) -> Result<String, String> {
         receipts.len()
     ))
 }
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use std::path::Path;
+
+    fn temp(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("stratum-cli-test-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("layers")).unwrap();
+        dir
+    }
+
+    /// A minimal one-layer bundle with a matching layer receipt, optional
+    /// raster bbox and a raster PNG so `pack_bundle` has a backdrop to carry.
+    fn write_min_bundle(dir: &Path, with_bbox: Option<[f64; 4]>) {
+        let mut lv = json!({ "layer_id": "x", "points": [] });
+        if let Some(b) = with_bbox {
+            lv["bbox"] = json!([b[0], b[1], b[2], b[3]]);
+        }
+        std::fs::write(
+            dir.join("layers").join("x.json"),
+            serde_json::to_string_pretty(&lv).unwrap(),
+        )
+        .unwrap();
+        std::fs::write(dir.join("layers").join("x.raster.png"), [0x89, b'P', b'N', b'G']).unwrap();
+        std::fs::write(
+            dir.join("study.json"),
+            json!({ "layers": [ { "id": "x" } ] }).to_string(),
+        )
+        .unwrap();
+        std::fs::write(dir.join("results.json"), "{}").unwrap();
+        let receipt = stratum_core::receipt::make_receipt(
+            "layer:x",
+            "stratum-data/1",
+            "layer",
+            &json!({ "spec": { "id": "x" } }),
+            &lv,
+            "test receipt",
+        );
+        std::fs::write(
+            dir.join("receipts.json"),
+            serde_json::to_string(&vec![receipt]).unwrap(),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn verify_passes_and_catches_tampering_and_missing_inputs() {
+        let dir = temp("verify");
+        write_min_bundle(&dir, Some([1.0, 2.0, 3.0, 4.0]));
+        let msg = verify_bundle(&dir).unwrap();
+        assert!(msg.contains("1 of 1"), "{msg}");
+        assert!(msg.contains("inputs"), "message must say inputs are checked");
+
+        // tamper with the pinned payload: the outputs digest must notice
+        let mut v: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(dir.join("layers").join("x.json")).unwrap())
+                .unwrap();
+        v["points"] = json!([{"lat": 1.0, "lon": 2.0}]);
+        std::fs::write(dir.join("layers").join("x.json"), v.to_string()).unwrap();
+        let err = verify_bundle(&dir).unwrap_err();
+        assert!(err.contains("outputs digest"), "{err}");
+        assert!(err.contains("!= recomputed"), "{err}");
+
+        // without study.json the inputs cannot be re-derived: say so
+        std::fs::write(
+            dir.join("layers").join("x.json"),
+            serde_json::to_string_pretty(&json!({ "layer_id": "x", "points": [] })).unwrap(),
+        )
+        .unwrap();
+        std::fs::remove_file(dir.join("study.json")).unwrap();
+        let err = verify_bundle(&dir).unwrap_err();
+        assert!(err.contains("study.json"), "{err}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn pack_carries_the_pinned_bbox_or_admits_the_fallback() {
+        let dir = temp("pack-bbox");
+        write_min_bundle(&dir, Some([1.0, 2.0, 3.0, 4.0]));
+        let bundle = tools::pack_bundle(&dir).unwrap();
+        assert_eq!(bundle["layers"][0]["raster_bbox"], json!([1.0, 2.0, 3.0, 4.0]));
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let dir = temp("pack-fallback");
+        write_min_bundle(&dir, None);
+        let bundle = tools::pack_bundle(&dir).unwrap();
+        assert_eq!(
+            bundle["layers"][0]["raster_bbox"],
+            json!([-180.0, -90.0, 180.0, 90.0]),
+            "a bundle without a pinned bbox must fall back visibly, not silently"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased — sprint R1: verified fixes from the agent review
+## [1.1.0-wip] — sprint R1/R2: verified fixes from the agent review (WIP, not a full release)
 
 Every item below was re-verified against the code before being accepted;
 the verdicts (including the two agy claims that turned out NOT to be bugs)
@@ -55,7 +55,7 @@ ships with a regression test proven to fail on the pre-fix code.
   (indexed the full endmember list — wrong names for a reduced-basis
   solution) and its now-dead `pure_columns` helper.
 
-## Unreleased — real-world validation, agent review, public-data metadata
+## [1.1.0-wip] — real-world validation, agent review, public-data metadata
 
 - **Real-world case validation** (`crates/core/tests/realworld.rs`,
   `docs/REALWORLD.md`): MORB assemblage/solidus, eclogite plagioclase-out,
