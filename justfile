@@ -1,6 +1,10 @@
 # stratum build rules. Tidy by default: no stale targets left behind.
 set shell := ["bash", "-uc"]
 
+# release-matrix suffix for `just release`; defaults to the host arch and can
+# be overridden per invocation: just release ARCH=x86_64-apple-darwin
+ARCH := env_var_or_default("ARCH", arch())
+
 # fast inner loop
 check:
     cargo check --workspace --all-targets

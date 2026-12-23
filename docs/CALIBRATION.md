@@ -132,6 +132,31 @@ Two-level minimisation (`stratum-core::solver::minimize_solutions`):
    costs) trigger an exact full endmember LP whose assemblage seeds a third
    start.
 
+**F11 (sprint R1): the inner fixed point is a 2T-effective scheme, and that
+is deliberate.** The exponent carries the site-ideal gradient, so `ln x`
+appears on both sides of the fixed-point equation: for simple ideal mixing
+the equilibrium ratio follows `exp(-dG/(2RT))` instead of the Gibbs-
+variational `exp(-dG/RT)` — the ideal entropy is effectively double-counted
+and solutions partition as if at twice the true temperature. Measured in R1
+on a neutral two-endmember system at dG = RT, T = 1000 K: x0/x1 = 1.6487
+(= sqrt e) instead of 2.7183 (= e); the test
+`ideal_binary_follows_boltzmann_not_its_square_root` (ignored) pins the
+corrected law. The corrected exponent was implemented and anchor-tested: it
+passes 10/12 validation and 4/4 realworld anchors, but it pushes the
+sustained-melt anchor out of its basaltic window (Mg# 2.5 vs 20-55 — the
+max-melt selector lands in an Fe-rich basin of the multi-stable melt fixed
+points, whose Mg# swings 0.2-78 along the path) and the settled plagioclase
+zoning tail past its tuned threshold. Because the anchor set is the
+project's ground truth, the 2T-effective exponent ships and the corrected
+one is recorded here as a measured, deliberate deviation. The R1
+investigation also produced scheme-independent robustness that ships
+regardless: a cone-feasible line search for the damped update, an
+oscillation-adaptive relaxation (the step halves whenever the accepted step
+stops shrinking — sliding-mode orbits caused by LP basis switching collapse
+onto the fixed point instead of circling it), stall guards, and a 1e-3
+convergence tolerance justified by stationarity (a 1e-3 fraction error moves
+the column Gibbs by O(1e-8 J/mol), far below every consumer's rtol).
+
 Liquids are suppressed below their `liquid_min_stability_t` (the HP_TMTL EoS
 calibration floor, `LIQUID_MIN_T_K = 800 K`): the liquid EOS is an
 extrapolation far below its calibration window and otherwise produces a

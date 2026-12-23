@@ -674,6 +674,46 @@ impl ActiveSystem {
         }
         out
     }
+
+    /// Amount-weighted anorthite fraction (0..=1) of the feldspar group,
+    /// computed from the actual column compositions rather than from
+    /// `sol.x`: column generation and the augmented polish append extra
+    /// columns tagged with the feldspar group whose compositions `sol.x`
+    /// does not track, so reading `sol.x` misreports the zoning after any
+    /// augmentation. Each feldspar endmember carries exactly one of
+    /// CaO/Na2O/K2O per mole of feldspar (an: 1 CaO, ab: 0.5 Na2O,
+    /// san: 0.5 K2O — assets/tc_ds636_subset.tsv), so a column's anorthite
+    /// fraction is CaO / (CaO + 2 (Na2O + K2O)), which equals its CaO
+    /// content for a normalised feldspar column. Group 0 is feldspar in
+    /// every [`groups_for`] resolution. `None` when no feldspar is present.
+    pub fn plagioclase_an_frac(&self, sol: &crate::solver::SolvSolution) -> Option<f64> {
+        if self.groups.is_empty() {
+            return None;
+        }
+        let ox = |name: &str| {
+            let full = OXIDES.iter().position(|o| *o == name)?;
+            self.active_comp.iter().position(|&c| c == full)
+        };
+        let (cao, nao, ko) = (ox("CaO")?, ox("Na2O")?, ox("K2O")?);
+        let (mut num, mut den) = (0.0f64, 0.0f64);
+        for (ci, &g) in sol.col_group.iter().enumerate() {
+            if g != 0 || sol.amounts[ci] <= 0.0 {
+                continue;
+            }
+            let col = &sol.col_comp[ci];
+            let denom = col[cao] + 2.0 * (col[nao] + col[ko]);
+            if denom <= 1e-12 {
+                continue;
+            }
+            num += sol.amounts[ci] * (col[cao] / denom);
+            den += sol.amounts[ci];
+        }
+        if den > 1e-9 {
+            Some(num / den)
+        } else {
+            None
+        }
+    }
 }
 
 /// Build the active system for a full (10-component) bulk composition.
@@ -887,6 +927,11 @@ impl SolutionModel {
 /// exact q-W-q partials, which are the ambient gradient of the excess by
 /// construction, so the two together are the exact gradient of the total
 /// mixing term up to finite-difference error (~1e-9 J/mol).
+///
+/// Used by the `minimize_solutions` Boltzmann fixed point: the ideal
+/// gradient enters the softmax exponent alongside the excess partials.
+/// (See the F11 note in `minimize_solutions` for why the corrected
+/// variational exponent is not the shipped one.)
 pub fn site_ideal_gradient(m: &SolutionModel, x: &[f64], t: f64) -> Vec<f64> {
     let n = x.len();
     let h = 1e-7;
@@ -1104,47 +1149,6 @@ pub fn solution_models() -> Vec<SolutionModel> {
     ]
 }
 
-/// Column layout of a [`crate::solver::SolvSolution`]: pure endmembers
-/// (those in no group) first, then one column per group.
-pub fn pure_columns() -> Vec<usize> {
-    let ems = endmembers();
-    let groups = solution_groups();
-    let mut in_group = vec![false; ems.len()];
-    for g in &groups {
-        for &j in g {
-            in_group[j] = true;
-        }
-    }
-    (0..ems.len()).filter(|j| !in_group[*j]).collect()
-}
-
-/// Report phases: solution phases by group name with total amounts, pure
-/// endmembers by name. Used for figures and the paper.
-pub fn phase_report(sol: &crate::solver::SolvSolution) -> Vec<(String, f64)> {
-    let names = solution_group_names();
-    let ems = endmembers();
-    let pure = pure_columns();
-    let mut out: Vec<(String, f64)> = Vec::new();
-    for (pi, &j) in pure.iter().enumerate() {
-        if sol.amounts[pi] > 1e-9 {
-            out.push((ems[j].name.to_string(), sol.amounts[pi]));
-        }
-    }
-    for (k, name) in names.iter().enumerate() {
-        let amt: f64 = sol
-            .amounts
-            .iter()
-            .zip(sol.col_group.iter())
-            .filter(|(_, &g)| g == k as i64)
-            .map(|(&amt, _)| amt)
-            .sum();
-        if amt > 1e-9 {
-            out.push((name.to_string(), amt));
-        }
-    }
-    out
-}
-
 /// Composition matrix `a[comp][end]` for the embedded system.
 pub fn composition_matrix() -> Vec<Vec<f64>> {
     let ems = endmembers();
@@ -1351,5 +1355,64 @@ mod tests {
         .unwrap();
         let (_sol, phases) = equilibrium(&bulk, 673.15, 3e8).unwrap();
         assert!(!phases.is_empty());
+    }
+
+    #[test]
+    fn plagioclase_an_frac_tracks_augmented_columns() {
+        // Regression test for the stale sol.x read: after the augmented
+        // polish appends a pure-endmember column tagged with the feldspar
+        // group, the anorthite content must reflect the actual column
+        // compositions, not the single per-group fraction state.
+        let bulk = bulk_from_wt_pct(&[
+            ("SiO2".to_string(), 55.0),
+            ("Al2O3".to_string(), 20.0),
+            ("CaO".to_string(), 10.0),
+            ("Na2O".to_string(), 4.0),
+            ("MgO".to_string(), 5.0),
+            ("FeO".to_string(), 4.0),
+            ("K2O".to_string(), 1.0),
+            ("H2O".to_string(), 1.0),
+        ])
+        .unwrap();
+        let sys = active_system(&bulk);
+        let idx = |name: &str| sys.endmembers.iter().position(|e| e.name == name).unwrap();
+        let (i_ab, i_an, i_san) = (idx("albite"), idx("anorthite"), idx("sanidine"));
+        // pin the oxide-column convention the fraction formula relies on
+        assert_eq!(sys.matrix[sys.active_comp.iter().position(|&c| c == 2).unwrap()][i_an], 1.0);
+        assert_eq!(sys.matrix[sys.active_comp.iter().position(|&c| c == 5).unwrap()][i_ab], 0.5);
+        assert_eq!(sys.matrix[sys.active_comp.iter().position(|&c| c == 6).unwrap()][i_san], 0.5);
+        let m = sys.active_comp.len();
+        // a mixed fsp pseudo-column (60 ab / 30 an / 10 san) and an
+        // appended pure-anorthite column (0.5 mol), both tagged group 0
+        let mixed: Vec<f64> = (0..m)
+            .map(|r| 0.6 * sys.matrix[r][i_ab] + 0.3 * sys.matrix[r][i_an] + 0.1 * sys.matrix[r][i_san])
+            .collect();
+        let pure_an: Vec<f64> = (0..m).map(|r| sys.matrix[r][i_an]).collect();
+        let sol = crate::solver::SolvSolution {
+            amounts: vec![1.0, 0.5],
+            col_g: vec![0.0, 0.0],
+            mu: vec![0.0; m],
+            col_comp: vec![mixed, pure_an.clone()],
+            x: vec![vec![0.6, 0.3, 0.1]],
+            iterations: 0,
+            col_endmember: vec![usize::MAX, i_an],
+            col_group: vec![0, 0],
+        };
+        // (1.0 * 0.3 + 0.5 * 1.0) / 1.5 — the stale sol.x read would have
+        // reported 0.3
+        let frac = sys.plagioclase_an_frac(&sol).expect("feldspar present");
+        assert!((frac - 0.8 / 1.5).abs() < 1e-12, "an_frac = {frac}");
+        // no feldspar columns -> None
+        let none = crate::solver::SolvSolution {
+            amounts: vec![1.0],
+            col_g: vec![0.0],
+            mu: vec![0.0; m],
+            col_comp: vec![pure_an],
+            x: vec![],
+            iterations: 0,
+            col_endmember: vec![i_an],
+            col_group: vec![-1],
+        };
+        assert!(sys.plagioclase_an_frac(&none).is_none());
     }
 }

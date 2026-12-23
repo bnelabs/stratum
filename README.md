@@ -78,6 +78,9 @@ cargo build --release --workspace
 
 ## Honest limitations
 
+- The solver's inner Boltzmann fixed point double-counts the ideal entropy:
+  solutions partition as if at 2T (measured, corrected exponent tested and
+  rejected on anchor grounds — `docs/SPRINT_R1.md` F11, `docs/CALIBRATION.md`).
 - The melt activity model is a truncated burnman liq_G25w (9 of 12 endmembers;
   the hm/ek/ti liquids are deferred), which over-stabilises melt by ~11–15
   kJ/mol at basaltic composition and pushes the sustained solidus high.

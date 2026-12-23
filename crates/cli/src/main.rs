@@ -300,34 +300,66 @@ fn verify_bundle(dir: &std::path::Path) -> Result<String, String> {
         serde_json::from_str(&receipts_text).map_err(|e| e.to_string())?;
     let results_text = std::fs::read_to_string(dir.join("results.json"))
         .map_err(|e| format!("results.json: {e}"))?;
-    let results: serde_json::Value = serde_json::from_str(&results_text).map_err(|e| e.to_string())?;
+    let results: serde_json::Value =
+        serde_json::from_str(&results_text).map_err(|e| e.to_string())?;
+    // Every receipt's inputs are re-derivable offline: the pinned study
+    // document carries the layer specs, the analysis assays/paths and the
+    // figure specs in exactly the shapes that were digested at run time
+    // (canonical JSON quantises floats, so the round trip is exact).
+    let study_text = std::fs::read_to_string(dir.join("study.json"))
+        .map_err(|e| format!("study.json: {e}"))?;
+    let study: serde_json::Value =
+        serde_json::from_str(&study_text).map_err(|e| e.to_string())?;
+    let find = |section: &str, id: &str| -> Result<serde_json::Value, String> {
+        study
+            .get(section)
+            .and_then(|v| v.as_array())
+            .into_iter()
+            .flatten()
+            .find(|e| e.get("id").and_then(|v| v.as_str()) == Some(id))
+            .cloned()
+            .ok_or_else(|| format!("receipt input: study.{section} has no entry {id:?}"))
+    };
 
     let mut checked = 0usize;
     for receipt in &receipts {
-        let payload = if receipt.kind == "analysis" {
-            results.get(&receipt.id).cloned()
+        let (inputs, outputs) = if receipt.kind == "analysis" {
+            let entry = find("analyses", &receipt.id)?;
+            (
+                serde_json::json!({
+                    "assay": entry.get("assay").cloned().unwrap_or(serde_json::Value::Null),
+                    "path": entry.get("path").cloned().unwrap_or(serde_json::Value::Null),
+                }),
+                results
+                    .get(&receipt.id)
+                    .cloned()
+                    .ok_or_else(|| format!("receipt {}: no result entry", receipt.id))?,
+            )
         } else if receipt.kind == "figure" {
             let name = receipt.id.strip_prefix("figure:").unwrap_or(&receipt.id);
+            let entry = find("figures", name)?;
             let svg = std::fs::read(dir.join("figures").join(format!("{name}.svg")))
                 .map_err(|e| e.to_string())?;
-            Some(serde_json::json!({ "sha256": stratum_core::receipt::sha256_hex(&svg) }))
+            (
+                serde_json::json!({ "spec": entry }),
+                serde_json::json!({ "sha256": stratum_core::receipt::sha256_hex(&svg) }),
+            )
         } else {
             let name = receipt.id.strip_prefix("layer:").unwrap_or(&receipt.id);
+            let entry = find("layers", name)?;
             let layer = std::fs::read(dir.join("layers").join(format!("{name}.json")))
                 .map_err(|e| e.to_string())?;
-            Some(serde_json::from_slice::<serde_json::Value>(&layer).unwrap_or(serde_json::Value::Null))
+            (
+                serde_json::json!({ "spec": entry }),
+                serde_json::from_slice::<serde_json::Value>(&layer)
+                    .unwrap_or(serde_json::Value::Null),
+            )
         };
-        if let Some(payload) = payload {
-            // inputs cannot be re-derived offline for live layers; verify outputs
-            let expect = stratum_core::receipt::digest(&payload);
-            if expect != receipt.outputs_sha256 {
-                return Err(format!(
-                    "receipt {} outputs digest mismatch: stored {} recomputed {}",
-                    receipt.id, receipt.outputs_sha256, expect
-                ));
-            }
-            checked += 1;
-        }
+        stratum_core::receipt::verify_receipt(receipt, &inputs, &outputs)?;
+        checked += 1;
     }
-    Ok(format!("verified {checked} of {} receipts", receipts.len()))
+    Ok(format!(
+        "verified {checked} of {} receipts (outputs and inputs)",
+        receipts.len()
+    ))
 }

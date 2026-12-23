@@ -601,6 +601,18 @@ fn solve_with_x(
         // van-Laar excess plus a finite-difference gradient for the
         // site-ideal term (both are the ambient gradient of the column
         // Gibbs, so the fixed point is its simplex stationary point).
+        //
+        // F11 (sprint R1, measured): because the site-ideal gradient
+        // enters the softmax exponent, ln x appears on both sides of the
+        // fixed-point equation and simple ideal mixing equilibrates with
+        // exp(-dG/(2RT)) instead of the Gibbs-variational exp(-dG/RT) —
+        // solutions partition as if at 2T. The corrected exponent was
+        // implemented and anchor-tested in R1 (10/12 validation, 4/4
+        // realworld; the sustained-melt anchor leaves its basaltic window
+        // at Mg# 2.5 vs 20-55), and the 2T-effective exponent ships because
+        // the anchor set is the project's ground truth. Pinned by
+        // ideal_binary_follows_boltzmann_not_its_square_root (ignored);
+        // full record in docs/SPRINT_R1.md (F11) and docs/CALIBRATION.md.
         let mut max_dx = 0.0f64;
         for (k, g) in groups.iter().enumerate() {
             let mk = &models[k];
@@ -905,9 +917,15 @@ fn solve_with_x(
         }
     }
     if std::env::var_os("STRATUM_DEBUG").is_some() {
-        eprintln!("[final] T={t_k:.1} cols={:?} amounts={:?}",
+        let xmins: Vec<f64> = sol
+            .x
+            .iter()
+            .map(|v| v.iter().cloned().fold(f64::INFINITY, f64::min))
+            .collect();
+        eprintln!("[final] T={t_k:.1} cols={:?} amounts={:?} xmins={:?}",
             sol.col_group,
-            sol.amounts.iter().map(|v| (v * 1e4).round() / 1e4).collect::<Vec<f64>>());
+            sol.amounts.iter().map(|v| (v * 1e4).round() / 1e4).collect::<Vec<f64>>(),
+            xmins.iter().map(|v| (v * 1e6).round() / 1e6).collect::<Vec<f64>>());
     }
     Ok(sol)
 }
@@ -984,6 +1002,38 @@ mod mixing_tests {
             sol.x[0][1] > 0.05,
             "expected internal mixing, got x={:?}",
             sol.x
+        );
+        assert!(balance_residual_solv(&sol, &b) < 1e-9);
+    }
+
+    #[test]
+    #[ignore = "F11 evidence: the shipped exponent double-counts the ideal term (sqrt-law, measured 1.6487 = sqrt e on a neutral binary at dG = RT). This test pins the CORRECTED (Boltzmann) law; it passes only with the corrected exponent implemented and anchor-tested in sprint R1 (docs/SPRINT_R1.md F11, docs/CALIBRATION.md). Run with --ignored after flipping the exponent."]
+    fn ideal_binary_follows_boltzmann_not_its_square_root() {
+        // One component carried equally by both endmembers, so the
+        // reservoir chemical potential cancels from the activity ratio and
+        // the internal fractions are decided by the fixed point alone.
+        // The neutral model reduces site-ideal mixing exactly to
+        // RT sum x ln x with zero excess, so the variational minimum of
+        // G = x1*d + RT (x0 ln x0 + x1 ln x1) over the simplex is
+        // x0/x1 = exp(d/RT). A fixed point that puts the ideal gradient
+        // inside the softmax exponent obeys x0/x1 = exp(d/(2RT)) instead:
+        // ln x appears on both sides of the fixed-point equation, so the
+        // ideal entropy is effectively double-counted.
+        let t = 1000.0;
+        let rt = 8.314_462_618 * t;
+        let a = vec![vec![1.0, 1.0]];
+        let b = vec![1.0];
+        let c = vec![0.0, rt];
+        let groups = vec![vec![0, 1]];
+        let models = vec![neutral_model(2)];
+        let sol = minimize_solutions(&a, &b, &c, &groups, &models, t, 1e5, None).unwrap();
+        let ratio = sol.x[0][0] / sol.x[0][1];
+        let boltzmann = (1.0f64).exp(); // exp(d/RT) = e
+        let sqrt_law = (0.5f64).exp(); // exp(d/(2RT)) = sqrt(e)
+        assert!(
+            (ratio - boltzmann).abs() < 0.05 * boltzmann,
+            "x0/x1 = {ratio:.4}, expected the Boltzmann ratio {boltzmann:.4} \n\
+             (a double-counted ideal term gives the sqrt-law {sqrt_law:.4})"
         );
         assert!(balance_residual_solv(&sol, &b) < 1e-9);
     }

@@ -87,18 +87,12 @@ fn run_whole_rock_pt(assay: &WholeRockAssay, path: &PtPath) -> Result<Value, Str
                 melt_wt += sol.amounts[ci] * mm;
             }
         }
-        let fsp_idx = 0i64;
-        let pl_amt: f64 = sol
-            .col_group
-            .iter()
-            .zip(sol.amounts.iter())
-            .filter(|(g, _)| **g == fsp_idx)
-            .map(|(_, &v)| v)
-            .sum();
-        let an_pct = if pl_amt > 1e-9 {
-            json!(100.0 * sol.x[0][1])
-        } else {
-            Value::Null
+        // An content from the actual feldspar column compositions: column
+        // generation and the augmented polish append extra group-0 columns
+        // that sol.x does not track (ActiveSystem::plagioclase_an_frac)
+        let an_pct = match sys.plagioclase_an_frac(&sol) {
+            Some(f) => json!(100.0 * f),
+            None => Value::Null,
         };
         rows.push(json!({
             "index": i,
@@ -160,7 +154,7 @@ pub fn run_study(doc: &StudyDoc, out_dir: &Path) -> Result<Bundle, String> {
     for spec in &doc.layers {
         let data = stratum_data::load_layer(spec)?;
         let (source, endpoint, license) = stratum_data::source_meta(&spec.source);
-        let value = json!({
+        let mut value = json!({
             "layer_id": data.layer_id,
             "title": data.title,
             "citation": data.citation,
@@ -171,6 +165,20 @@ pub fn run_study(doc: &StudyDoc, out_dir: &Path) -> Result<Bundle, String> {
             "points": data.points,
             "polylines": data.polylines,
         });
+        // Pin the raster extent in the layer JSON: `stratum pack` reads this
+        // key (tools.rs) and fell back to whole-globe for every raster
+        // because run_study never wrote it.
+        let raster_bbox: Option<(f64, f64, f64, f64)> = match &spec.source {
+            stratum_core::types::LayerSource::Terrarium { west, south, east, north, .. }
+            | stratum_core::types::LayerSource::GibsImagery { west, south, east, north, .. }
+            | stratum_core::types::LayerSource::CogDem { west, south, east, north, .. } => {
+                Some((*west, *south, *east, *north))
+            }
+            _ => None,
+        };
+        if let Some((west, south, east, north)) = raster_bbox {
+            value["bbox"] = json!([west, south, east, north]);
+        }
         let file = layers_dir.join(format!("{}.json", spec.id));
         std::fs::write(&file, serde_json::to_string_pretty(&value).unwrap())
             .map_err(|e| e.to_string())?;
@@ -185,15 +193,7 @@ pub fn run_study(doc: &StudyDoc, out_dir: &Path) -> Result<Bundle, String> {
         if !data.raster_png.is_empty() {
             let raster_path = layers_dir.join(format!("{}.raster.png", spec.id));
             std::fs::write(&raster_path, &data.raster_png).map_err(|e| e.to_string())?;
-            let bbox = match &spec.source {
-                stratum_core::types::LayerSource::Terrarium { west, south, east, north, .. }
-                | stratum_core::types::LayerSource::GibsImagery { west, south, east, north, .. }
-                | stratum_core::types::LayerSource::CogDem { west, south, east, north, .. } => {
-                    Some((*west, *south, *east, *north))
-                }
-                _ => None,
-            };
-            if let Some((west, south, east, north)) = bbox {
+            if let Some((west, south, east, north)) = raster_bbox {
                 raster_store.insert(
                     spec.id.clone(),
                     (data.raster_png.clone(), west, south, east, north),

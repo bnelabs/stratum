@@ -1,5 +1,60 @@
 # Changelog
 
+## Unreleased — sprint R1: verified fixes from the agent review
+
+Every item below was re-verified against the code before being accepted;
+the verdicts (including the two agy claims that turned out NOT to be bugs)
+are recorded in `docs/SPRINT_R1.md` and `docs/AGENT_REVIEW.md`. Each fix
+ships with a regression test proven to fail on the pre-fix code.
+
+- **TIFF SampleFormat (tag 339) inversion fixed** (`stratum-data`): the spec
+  says 1=UINT, 2=INT; the code had them swapped, decoding unsigned 16-bit
+  rasters as signed (every sample ≥ 32768 came back negative). Synthetic
+  u16/i16/u32/i32 round-trip test at the sign boundaries.
+- **`b64_decode` tail corruption fixed** (`stratum-view`): final 2-char and
+  3-char chunks were shifted as if full-width, corrupting the last bytes of
+  unpadded input; 4k+1 lengths now error. RFC 4648 vectors + every tail
+  length round-trip.
+- **`stratum verify` now checks input digests** (`stratum-cli`): the pinned
+  study document re-derives every receipt's inputs offline; the dead
+  `verify_receipt` is wired in and the false "inputs cannot be re-derived"
+  comment is gone.
+- **Anorthite content from real column compositions** (`stratum-core`,
+  `stratum-sim`): `ActiveSystem::plagioclase_an_frac` replaces the stale
+  `sol.x[0][1]` read that misreported zoning after column generation and
+  the augmented polish appended extra feldspar columns. This changed the
+  measured plagioclase-zoning series (a 42 An mol% artifact step became
+  8.2) — the anchor now tests the truth.
+- **Packed bundles carry the raster bbox** (`stratum-sim`): `run_study`
+  never wrote the `bbox` key `stratum pack` reads, so every raster silently
+  fell back to whole-globe placement in the viewers.
+- **Paper compilation off-Linux** (`stratum-paper`): font scanning covers
+  macOS system/user directories and XDG user fonts, accepts `.ttc`
+  collections, typst figure ids are escaped for string/label contexts, and
+  `esc()` covers `*`/`{`/`}` (typst bold/code markup).
+- **Live-fetch honesty** (`stratum-data`): the 64 MiB cache cap errors
+  instead of silently caching a truncated body; the cache tmp name is unique
+  per fetch (a fixed `.tmp` raced under concurrent fetches).
+- **Deflate hardening** (`stratum-data`): `Huffman::new` errors on code
+  lengths > 15 instead of panicking (pub API); adversarial stream tests
+  (reserved block type, truncation, distance-before-start) and a fixed-
+  Huffman round trip.
+- **Offline test gate** (`stratum-data`, `justfile`): the live S3 GLO-30
+  reference test is `#[ignore]`d behind `just test-net`; the justfile's
+  `{{ARCH}}` interpolation now resolves (`env_var_or_default("ARCH",
+  arch())`) — the repo's own build gate was broken on just ≥ 1.x without it.
+- **F11: the inner fixed point's √-law, measured and documented**
+  (`stratum-core`): the Boltzmann exponent double-counts the ideal entropy
+  (solutions partition as if at 2T; measured x0/x1 = √e on a neutral binary
+  at ΔG = RT). The corrected variational exponent was implemented and
+  anchor-tested (10/12 validation, 4/4 realworld; the sustained-melt anchor
+  leaves its basaltic window at Mg# 2.5) — the 2T-effective exponent ships
+  because the anchors are the ground truth, and the evidence test + full
+  record ship with it (`docs/SPRINT_R1.md`, `docs/CALIBRATION.md`).
+- **Dead code removed** (`stratum-core`): the free `thermo::phase_report`
+  (indexed the full endmember list — wrong names for a reduced-basis
+  solution) and its now-dead `pure_columns` helper.
+
 ## Unreleased — real-world validation, agent review, public-data metadata
 
 - **Real-world case validation** (`crates/core/tests/realworld.rs`,

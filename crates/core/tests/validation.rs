@@ -224,17 +224,12 @@ fn continuation_path(p_pa: f64, t_cs: &[f64]) -> Vec<PathPoint> {
             .filter(|(gr, _)| **gr == melt_idx)
             .map(|(_, v)| v)
             .sum();
-        let fsp_amt: f64 = sol
-            .col_group
-            .iter()
-            .zip(sol.amounts.iter())
-            .filter(|(gr, _)| **gr == 0)
-            .map(|(_, v)| v)
-            .sum();
-        let an_pct = if fsp_amt > 1e-9 {
-            100.0 * sol.x[0][1]
-        } else {
-            f64::NAN
+        // An content from the actual feldspar column compositions: column
+        // generation and the augmented polish append extra group-0 columns
+        // that sol.x does not track (ActiveSystem::plagioclase_an_frac)
+        let an_pct = match sys.plagioclase_an_frac(&sol) {
+            Some(f) => 100.0 * f,
+            None => f64::NAN,
         };
         // melt-column oxide masses (col_comp is oxide moles per mole of the
         // melt column; weight by the oxide molar masses and the column amount)
@@ -450,6 +445,15 @@ fn melt_composition_trend_along_basalt_path() {
     let t_cs: Vec<f64> = (950..=1300).step_by(25).map(|t| t as f64).collect();
     let path = continuation_path(p, &t_cs);
     let melted: Vec<&PathPoint> = path.iter().filter(|pt| pt.melt_mol > 0.02).collect();
+    // diagnostic: the full melt series — basin shifts along the path are
+    // easy to misread from the sustained point alone
+    println!(
+        "melt series: {:?}",
+        melted
+            .iter()
+            .map(|pt| (pt.t_c, (pt.melt_mol * 1e4).round() / 1e4, (pt.melt_mgnum * 10.0).round() / 10.0, (pt.melt_alkali_wt * 100.0).round() / 100.0))
+            .collect::<Vec<(f64, f64, f64, f64)>>()
+    );
     assert!(melted.len() >= 3, "too few melt points on the path");
     // sustained liquid: the most-melt point at the hot end (stable plateau)
     let sustained = path

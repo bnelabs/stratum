@@ -55,8 +55,22 @@ impl World for PaperWorld {
 fn load_fonts() -> (FontBook, Vec<Font>) {
     let mut infos = Vec::new();
     let mut fonts = Vec::new();
-    let roots = ["/usr/share/fonts", "/usr/local/share/fonts"];
-    for root in roots {
+    // Linux system + user font directories, macOS system and user font
+    // directories. Scanning only /usr/share/fonts made PDF compilation
+    // fail off-Linux (empty FontBook); .ttc collections are accepted
+    // because the macOS system fonts ship as collections (face 0).
+    let mut roots: Vec<String> = vec![
+        "/usr/share/fonts".into(),
+        "/usr/local/share/fonts".into(),
+        "/System/Library/Fonts".into(),
+        "/Library/Fonts".into(),
+    ];
+    if let Ok(home) = std::env::var("HOME") {
+        roots.push(format!("{home}/.fonts"));
+        roots.push(format!("{home}/.local/share/fonts"));
+        roots.push(format!("{home}/Library/Fonts"));
+    }
+    for root in &roots {
         let Ok(entries) = std::fs::read_dir(root) else {
             continue;
         };
@@ -69,7 +83,7 @@ fn load_fonts() -> (FontBook, Vec<Font>) {
                 continue;
             }
             let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
-            if ext != "ttf" && ext != "otf" {
+            if ext != "ttf" && ext != "otf" && ext != "ttc" {
                 continue;
             }
             let Ok(data) = std::fs::read(&path) else {
@@ -92,7 +106,7 @@ fn esc(s: &str) -> String {
     for ch in s.chars() {
         if matches!(
             ch,
-            '\\' | '#' | '$' | '%' | '&' | '~' | '^' | '_' | '`' | '@' | '<' | '>' | '[' | ']' | '|' | '=' | '+' | '-' | '?' | '.' | '/'
+            '\\' | '#' | '$' | '%' | '&' | '~' | '^' | '_' | '`' | '@' | '<' | '>' | '[' | ']' | '|' | '=' | '+' | '-' | '?' | '.' | '/' | '*' | '{' | '}'
         ) {
             out.push('\\');
         }
@@ -191,8 +205,22 @@ pub fn compile_from_bundle(dir: &Path, out_pdf: &Path) -> Result<PathBuf, String
             stratum_core::types::FigureSpec::MapPanel { title, .. } => title,
         };
         if figure_ids.contains_key(id) {
+            // typst string context: escape backslash and quote. The label
+            // keeps only characters typst labels accept; ids come from the
+            // study document and are not otherwise constrained.
+            let path = id.replace('\\', "\\\\").replace('"', "\\\"");
+            let label: String = id
+                .chars()
+                .map(|c| {
+                    if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                        c
+                    } else {
+                        '_'
+                    }
+                })
+                .collect();
             typ.push_str(&format!(
-                "#figure(\n  image(\"figures/{id}.svg\", width: 94%),\n  caption: [{}]\n) <fig-{id}>\n\n",
+                "#figure(\n  image(\"figures/{path}.svg\", width: 94%),\n  caption: [{}]\n) <fig-{label}>\n\n",
                 esc(title)
             ));
         } else {
@@ -203,8 +231,8 @@ pub fn compile_from_bundle(dir: &Path, out_pdf: &Path) -> Result<PathBuf, String
     typ.push_str("= Results\n\n");
     typ.push_str(&format!(
         "The study executed {} analyses and produced {} figures. \
-         See the referenced figures for the computed assemblage evolution and the \
-         map panel.\n\n",
+         See the referenced figures for the computed assemblages and map \
+         views.\n\n",
         study.analyses.len(),
         study.figures.len()
     ));

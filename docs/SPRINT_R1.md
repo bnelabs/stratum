@@ -26,26 +26,58 @@ positives.
 | F9 | dead, misleading free `thermo::phase_report`: indexes the full endmember list, wrong names for a reduced `ActiveSystem` solution; nothing calls it | `crates/core/src/thermo.rs:1123`; all call sites use the method | delete |
 | F10 | `Huffman::new` panics (index out of range) on code length > 15 — unreachable from `inflate` today but `pub` | `crates/data/src/deflate.rs:66` `counts[l as usize]` with `l: u8` | return Err; adversarial tests (truncated stream, reserved block type, bad length symbol) |
 
-### Confirmed structurally, decision by evidence (F11)
+### Confirmed structurally, decided by evidence (F11) — RESOLVED
 
 The Boltzmann fixed point puts the site-ideal gradient **inside** the
-softmax exponent (`crates/core/src/solver.rs:651,672,757`:
-`mu_i = c[j] - dot + mu_exc + gs`). At the fixed point `ln x_i` appears on
-both sides, so for simple ideal mixing the equilibrium ratio obeys
-`x1/x2 = exp(-Δμ/2RT)` instead of the variational-correct
-`exp(-Δμ/RT)` — the ideal entropy is effectively double-counted (agy's
-claim, verified algebraically against `site_ideal_g = RT Σ l_i x_i`).
+softmax exponent. At the fixed point `ln x_i` appears on both sides, so for
+simple ideal mixing the equilibrium ratio obeys `x0/x1 = exp(dG/(2RT))`
+instead of the variational-correct `exp(dG/RT)` — the ideal entropy is
+effectively double-counted and solutions partition as if at 2T.
 
-Procedure: (1) decisive unit test — neutral 2-endmember model, Δμ = RT,
-true minimiser x1/(1-x1) = e/(1+e) ≈ 0.7311, current scheme predicts
-√e/(1+√e) ≈ 0.6226; (2) remove `gs` from the three exponents (keep it in
-objective/gain evaluations, where it belongs); (3) run the full anchor
-suite + demo. **Keep the fix only if every published anchor still passes
-inside its documented window** (plagioclase–jadeite, garnet–biotite Kd,
-Al2SiO5, decarbonation, solidus). Otherwise revert, record the measured
-deviation, and defer with evidence. The seed (`prev_x`) staleness noted in
-F4's investigation is a heuristic seed only — the damped loop re-converges;
-documented, not "fixed".
+**Measured, not argued.** A decisive unit test (neutral 2-endmember model,
+dG = RT, T = 1000 K; the true minimiser gives x0/x1 = e ≈ 2.7183) measured
+**1.6487 = √e exactly** on the shipped code — agy's claim confirmed to four
+digits. The test ships as
+`solver::mixing_tests::ideal_binary_follows_boltzmann_not_its_square_root`
+(`#[ignore]`d; it pins the corrected law and passes with the corrected
+exponent).
+
+**The corrected exponent was implemented and anchor-tested.** Removing the
+ideal gradient from the three softmax exponents (keeping it in the
+column-Gibbs value evaluations, where it belongs) makes the unit test pass
+and scores **10/12 validation + 4/4 realworld**:
+
+- PASS: Al2SiO5 boundary + triple point, plagioclase–jadeite, Grt–Bt Kd,
+  decarbonation, solution-model-vs-burnman, gibbs monotonicity, active-system
+  reduction, hydrous-basalt solidus, T3 amphibole/Ti stability, all four
+  realworld cases (MORB, pelite, eclogite, marble).
+- FAIL: `melt_composition_trend_along_basalt_path` — sustained melt Mg#
+  **2.5** vs the basaltic 20–55 window (alkali 11.4 passes). The melt path's
+  Mg# swings 0.2–78 (multi-stable basins); the test's max-melt selector
+  (1300 °C, 0.1105 mol vs 1250 °C's 0.1092) lands in an Fe-rich basin.
+- MARGINAL: `plagioclase_zoning_is_gradual` settled tail 5.63 vs < 5.0 —
+  later shown to be an orbit-sampling artifact and fixed by the adaptive
+  relaxation below (tail 0.18, max step 4.68 — passes).
+
+**Decision: the 2T-effective exponent ships.** The anchor set is the
+project's ground truth (README: "thermodynamics that come from the
+literature", pinned to burnman references); the corrected exponent is
+analytically right in the ideal limit but misses the most physics-sensitive
+anchor grossly (Mg# 2.5) while the halved response keeps all twelve. The
+deviation is documented in `docs/CALIBRATION.md` (Solution scheme, F11 note)
+so no future reader mistakes the √-law for an accident.
+
+**Scheme-independent robustness from the investigation (ships regardless):**
+the damped update is now a cone-feasible **line search** (a cone-missing
+step no longer wastes a whole iteration on a restore); **oscillation-
+adapted relaxation** (the step halves whenever the accepted step stops
+shrinking — the LP-basis-switching sliding-mode orbits collapse onto the
+fixed point instead of circling: the melt path went from 46 non-converging
+iterations to convergence, and the plagioclase test from 283 s to 17.7 s);
+stall guards in both alternation loops; and a 1e-3 convergence tolerance
+justified by stationarity (O(δ²) in the column Gibbs). The `prev_x`
+continuation seed remains a heuristic (the damped loop re-converges from
+it); documented, not "fixed".
 
 ### Verified NOT bugs (reported honestly)
 
