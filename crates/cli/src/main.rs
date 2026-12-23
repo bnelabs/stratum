@@ -214,7 +214,7 @@ fn run() -> Result<(), String> {
             }
             std::fs::write(&path, &png).map_err(|e| e.to_string())?;
             Ok(format!(
-                "wrote {} ({}x{}, elevation {:.0}..{:.0})",
+                "wrote {} ({}x{}, display stretch {:.0}..{:.0}, p2-p98 of the valid samples)",
                 path.display(),
                 grid,
                 grid,

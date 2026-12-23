@@ -54,7 +54,10 @@ receipts for every number that ends up in a paper.
 
 ```
 cargo build --release --workspace
-./target/release/stratum demo --out out/demo     # 8 layers, 2 analyses, 7 figures, 17 receipts, ~2.6 min
+./target/release/stratum demo --out out/demo     # 8 layers, 2 analyses, 7 figures, 17 receipts
+# wall time is dominated by live-service latency and cache state: ~2.6 min
+# measured 2026-12-16; 4.7 min warm-cache on 2026-12-23 (baseline code
+# measured 5.0 min the same day, so the workbench is not the variable)
 ./target/release/stratum verify out/demo
 ./target/release/stratum paper out/demo --out out/demo/paper.pdf
 ./target/release/stratum mcp                     # MCP stdio server

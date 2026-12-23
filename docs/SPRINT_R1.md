@@ -113,3 +113,49 @@ it); documented, not "fixed".
    fallback for Terrarium/GIBS/COG layers).
 5. `docs/AGENT_REVIEW.md` updated with the verification verdicts; CHANGELOG
    updated; workspace tidied per the repo's own `just tidy` discipline.
+
+## Results (2026-12-23)
+
+1. **Green.** `cargo test --release --workspace`: 33 passed, 2 deliberately
+   ignored (the S3 GLO-30 reference behind `just test-net`, the F11 evidence
+   test), zero warnings. `just test-net` green online. Baseline was 27
+   passing; the +6 are the regression tests for F1/F2/F4/F8/F10 plus the
+   F11 evidence.
+2. **Proven.** Each fix's test was run against the pre-fix code and failed
+   with the predicted symptom (e.g. `u16 sample 3: expected 32768, got
+   Some(-32768.0)`; `"QQ" -> [0] instead of [65]`; the F11 test measuring
+   `x0/x1 = 1.6487` = √e against the Boltzmann 2.7183).
+3. **Real-world end-to-end.** `stratum demo` (8 layers, 2 analyses, 7
+   figures, 17 receipts): 388.7 s cold / 284.0 s warm on 2026-12-23. An
+   A/B against the baseline binary (53523e8) on the same machine and cache:
+   baseline 297.9 s vs R1 284.0 s — the workbench is performance-neutral;
+   the README's "~2.6 min" reflects December's cache/service conditions and
+   is now annotated. `stratum verify` on the fresh bundle: **17/17 receipts
+   with input digests**; pre-R1 bundles still verify (17/17, 15/15 — the
+   input re-derivation is backward compatible). `stratum paper` compiles in
+   0.08 s. `stratum stac` (live, today's Sentinel-1 scenes) and `stratum cog`
+   (live Copernicus GLO-30 window, correct Etna relief) green; `stratum
+   globe` and `stratum mcp` (initialize + tools/list) green. Production
+   an_pct sanity: Toluca andesitic plagioclase An 25-35, basalt path zoning
+   toward An-rich on heating; mass-balance residuals 4.7e-10 / 9.2e-11 mol.
+4. **Packed bboxes real.** Fresh bundle carries [14.5, 37.5, 15.0, 38.0] /
+   [14.5, 37.5, 15.2, 38.0] / [8, 30, 24, 44] ×2; the pre-F5 bundle packs
+   the whole-globe fallback [-180, -90, 180, 90] for the same layers.
+5. **Docs and tidiness.** AGENT_REVIEW verdicts, CHANGELOG R1 section,
+   CALIBRATION F11 note, README limitation + timing annotation, this record.
+
+### Additional findings made while verifying (not in the original review)
+
+- The justfile's `{{ARCH}}` interpolation broke the repo's own build gate on
+  just 1.60 (`just --list` failed); fixed with `env_var_or_default("ARCH",
+  arch())`.
+- `stratum cog`'s "elevation a..b" message reported the p2-p98 display
+  stretch, not the window's true range (the Etna summit ~3300 m read as
+  1815 m); the message now says what it is.
+- The F11 investigation produced two solver-robustness observations kept in
+  the record although they did not ship: under the corrected exponent the
+  (x ↔ μ) alternation orbits rather than converges (46 non-converging
+  iterations on the melt path), and the orbit-sampled state — not the fixed
+  point — explained the "5.63 An mol%" zoning artifact (the adaptive-relaxation
+  prototype collapsed it to 0.18). Both are recorded in docs/CALIBRATION.md
+  for the inner-solver rework.
