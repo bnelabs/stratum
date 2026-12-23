@@ -24,7 +24,33 @@ fn lerp(start: f64, end: f64, t: f64) -> f64 {
     start + (end - start) * t
 }
 
-fn run_whole_rock_pt(assay: &WholeRockAssay, path: &PtPath) -> Result<Value, String> {
+/// Derived quantities for one equilibrium: melt wt% (column composition
+/// x molar mass x amount) and plagioclase An% from the actual column
+/// compositions (column generation appends extra group-0 columns that
+/// `sol.x` does not track). Shared by the tracked row and by every
+/// recorded basin candidate.
+fn derived(sys: &thermo::ActiveSystem, sol: &stratum_core::solver::SolvSolution) -> (f64, Value, f64) {
+    let melt_idx = (sys.groups.len() - 1) as i64;
+    let mut melt_wt = 0.0f64;
+    for (ci, &g) in sol.col_group.iter().enumerate() {
+        if g == melt_idx && sol.amounts[ci] > 0.0 {
+            let mm: f64 = sol.col_comp[ci]
+                .iter()
+                .enumerate()
+                .map(|(i, &v)| v * stratum_core::thermo::MOLAR_MASS[sys.active_comp[i]])
+                .sum();
+            melt_wt += sol.amounts[ci] * mm;
+        }
+    }
+    let an_pct = match sys.plagioclase_an_frac(sol) {
+        Some(f) => json!(100.0 * f),
+        None => Value::Null,
+    };
+    let objective: f64 = sol.col_g.iter().zip(sol.amounts.iter()).map(|(g, n)| g * n).sum();
+    (melt_wt, an_pct, objective)
+}
+
+pub fn run_whole_rock_pt(assay: &WholeRockAssay, path: &PtPath) -> Result<Value, String> {
     if path.steps == 0 || path.steps > 4096 {
         return Err("path steps must be in 1..=4096".into());
     }
@@ -53,7 +79,13 @@ fn run_whole_rock_pt(assay: &WholeRockAssay, path: &PtPath) -> Result<Value, Str
         };
         let t_kelvin = t + 273.15;
         let c = sys.gibbs_at(t_kelvin, p * 1e8);
-        let sol = stratum_core::solver::minimize_solutions(
+        // Multi-stable: enumerate distinct basins, then track the one
+        // nearest the previous point (a rock remembers its state; the
+        // global minimum hops). The first point takes the lowest
+        // objective. All basins are recorded in the row so an AI
+        // harness can pick by context (water, deformation, cooling
+        // rate, locality) instead of trusting one approach everywhere.
+        let candidates = stratum_core::solver::minimize_solutions_candidates(
             &sys.matrix,
             &sys.bulk,
             &c,
@@ -63,44 +95,50 @@ fn run_whole_rock_pt(assay: &WholeRockAssay, path: &PtPath) -> Result<Value, Str
             p * 1e8,
             prev_x.as_deref(),
         )?;
+        let pick = match &prev_x {
+            Some(prev) => candidates
+                .iter()
+                .enumerate()
+                .min_by(|(_, u), (_, v)| {
+                    let dist = |sol: &&stratum_core::solver::SolvSolution| -> f64 {
+                        sol.x
+                            .iter()
+                            .zip(prev.iter())
+                            .flat_map(|(u, v)| u.iter().zip(v.iter()))
+                            .map(|(a, b)| (a - b).abs())
+                            .sum()
+                    };
+                    dist(u).partial_cmp(&dist(v)).unwrap_or(std::cmp::Ordering::Equal)
+                })
+                .map(|(i, _)| i)
+                .unwrap_or(0),
+            None => 0,
+        };
+        let sol = &candidates[pick];
         prev_x = Some(sol.x.clone());
-        let residual = stratum_core::solver::balance_residual_solv(&sol, &sys.bulk);
+        let residual = stratum_core::solver::balance_residual_solv(sol, &sys.bulk);
         worst_residual = worst_residual.max(residual);
         let phases: Vec<Value> = sys
-            .phase_report(&sol)
+            .phase_report(sol)
             .iter()
             .map(|(name, moles)| json!({ "phase": name, "moles": moles }))
             .collect();
-        // derived quantities for figures: melt mass per 100 g rock (column
-        // composition x its molar mass) and the anorthite fraction of the
-        // plagioclase solution (null when no plagioclase). Column generation
-        // may append extra columns for the same group, so sum over col_group
-        // rather than indexing the first column of the group.
-        let melt_idx = (sys.groups.len() - 1) as i64;
-        let mut melt_wt = 0.0f64;
-        for (ci, &g) in sol.col_group.iter().enumerate() {
-            if g == melt_idx && sol.amounts[ci] > 0.0 {
-                let mm: f64 = sol.col_comp[ci]
-                    .iter()
-                    .enumerate()
-                    .map(|(i, &v)| v * stratum_core::thermo::MOLAR_MASS[sys.active_comp[i]])
-                    .sum();
-                melt_wt += sol.amounts[ci] * mm;
-            }
-        }
-        // An content from the actual feldspar column compositions: column
-        // generation and the augmented polish append extra group-0 columns
-        // that sol.x does not track (ActiveSystem::plagioclase_an_frac)
-        let an_pct = match sys.plagioclase_an_frac(&sol) {
-            Some(f) => json!(100.0 * f),
-            None => Value::Null,
-        };
+        let (melt_wt, an_pct, _) = derived(&sys, sol);
+        let basins: Vec<Value> = candidates
+            .iter()
+            .enumerate()
+            .map(|(ci, cand)| {
+                let (m, a, o) = derived(&sys, cand);
+                json!({ "objective_j": o, "melt_wt_pct": m, "an_pct": a, "tracked": ci == pick })
+            })
+            .collect();
         rows.push(json!({
             "index": i,
             "p_kbar": p,
             "t_c": t,
             "phases": phases,
             "derived": { "melt_wt_pct": melt_wt, "an_pct": an_pct },
+            "basins": basins,
             "mass_balance_residual_mol": residual,
         }));
     }
@@ -438,3 +476,73 @@ pub fn run_study(doc: &StudyDoc, out_dir: &Path) -> Result<Bundle, String> {
     })
 }
 
+pub fn verify_bundle(dir: &std::path::Path) -> Result<String, String> {
+    let receipts_text = std::fs::read_to_string(dir.join("receipts.json"))
+        .map_err(|e| format!("receipts.json: {e}"))?;
+    let receipts: Vec<stratum_core::receipt::Receipt> =
+        serde_json::from_str(&receipts_text).map_err(|e| e.to_string())?;
+    let results_text = std::fs::read_to_string(dir.join("results.json"))
+        .map_err(|e| format!("results.json: {e}"))?;
+    let results: serde_json::Value =
+        serde_json::from_str(&results_text).map_err(|e| e.to_string())?;
+    // Every receipt's inputs are re-derivable offline: the pinned study
+    // document carries the layer specs, the analysis assays/paths and the
+    // figure specs in exactly the shapes that were digested at run time
+    // (canonical JSON quantises floats, so the round trip is exact).
+    let study_text = std::fs::read_to_string(dir.join("study.json"))
+        .map_err(|e| format!("study.json: {e}"))?;
+    let study: serde_json::Value =
+        serde_json::from_str(&study_text).map_err(|e| e.to_string())?;
+    let find = |section: &str, id: &str| -> Result<serde_json::Value, String> {
+        study
+            .get(section)
+            .and_then(|v| v.as_array())
+            .into_iter()
+            .flatten()
+            .find(|e| e.get("id").and_then(|v| v.as_str()) == Some(id))
+            .cloned()
+            .ok_or_else(|| format!("receipt input: study.{section} has no entry {id:?}"))
+    };
+
+    let mut checked = 0usize;
+    for receipt in &receipts {
+        let (inputs, outputs) = if receipt.kind == "analysis" {
+            let entry = find("analyses", &receipt.id)?;
+            (
+                serde_json::json!({
+                    "assay": entry.get("assay").cloned().unwrap_or(serde_json::Value::Null),
+                    "path": entry.get("path").cloned().unwrap_or(serde_json::Value::Null),
+                }),
+                results
+                    .get(&receipt.id)
+                    .cloned()
+                    .ok_or_else(|| format!("receipt {}: no result entry", receipt.id))?,
+            )
+        } else if receipt.kind == "figure" {
+            let name = receipt.id.strip_prefix("figure:").unwrap_or(&receipt.id);
+            let entry = find("figures", name)?;
+            let svg = std::fs::read(dir.join("figures").join(format!("{name}.svg")))
+                .map_err(|e| e.to_string())?;
+            (
+                serde_json::json!({ "spec": entry }),
+                serde_json::json!({ "sha256": stratum_core::receipt::sha256_hex(&svg) }),
+            )
+        } else {
+            let name = receipt.id.strip_prefix("layer:").unwrap_or(&receipt.id);
+            let entry = find("layers", name)?;
+            let layer = std::fs::read(dir.join("layers").join(format!("{name}.json")))
+                .map_err(|e| e.to_string())?;
+            (
+                serde_json::json!({ "spec": entry }),
+                serde_json::from_slice::<serde_json::Value>(&layer)
+                    .unwrap_or(serde_json::Value::Null),
+            )
+        };
+        stratum_core::receipt::verify_receipt(receipt, &inputs, &outputs)?;
+        checked += 1;
+    }
+    Ok(format!(
+        "verified {checked} of {} receipts (outputs and inputs)",
+        receipts.len()
+    ))
+}

@@ -548,9 +548,14 @@ fn minimize_inner(a: &[Vec<f64>], b: &[f64], c: &[f64]) -> Result<Solution, Stri
     let rtol = 1e-6 * c.iter().fold(0.0f64, |acc, v| acc.max(v.abs()));
 
     let total = binom(n, m);
-    let avail = std::thread::available_parallelism()
-        .map(|x| x.get())
-        .unwrap_or(1);
+    // Cap threads: un-capped, every test x every enumeration spawned
+    // one thread per core and the board throttled. STRATUM_THREADS
+    // overrides; default 4.
+    let avail = std::env::var("STRATUM_THREADS")
+        .ok()
+        .and_then(|v| v.parse::<usize>().ok())
+        .unwrap_or(4)
+        .max(1);
     let nthreads = avail.min(total).max(1);
 
     let mut best: Option<(f64, Solution)> = None;
@@ -687,6 +692,12 @@ pub fn minimize_solutions(
         .collect();
     let (mut best_sol, best_obj) = match x_seed {
         Some(seed) if !groups.is_empty() => {
+            // Track the seeded basin: picking the global minimum at
+            // every point hops between coexisting equilibria (melt at
+            // 890, melt-free at 920, melt at 930). A real rock on a
+            // heating path remembers its state; so does the seed.
+            // Callers that want the other basins use
+            // `minimize_solutions_candidates`.
             let s = solve_with_x(a, b, c, groups, models, t_k, p_pa, seed, false)?;
             let o = obj(&s);
             (s, o)
@@ -787,6 +798,179 @@ pub fn minimize_solutions(
     Ok(best_sol)
 }
 
+/// All distinct self-consistent equilibria at one P-T point, sorted by
+/// objective (lowest first). The two-level scheme is multi-stable: a
+/// subsolidus and a melt-bearing equilibrium can coexist at the same
+/// P-T, and which one a rock follows depends on its history - water
+/// content, deformation, cooling rate, locality. No single global
+/// minimum is "the" answer everywhere, so do not overfit one approach:
+/// return the basins and let the caller (a path's continuation, or an
+/// AI harness with geological context) pick. Candidates are started
+/// from the seed, a uniform start and the lowest-reduced-cost start,
+/// then de-duplicated by internal fractions.
+pub fn minimize_solutions_candidates(
+    a: &[Vec<f64>],
+    b: &[f64],
+    c: &[f64],
+    groups: &[Vec<usize>],
+    models: &[crate::thermo::SolutionModel],
+    t_k: f64,
+    p_pa: f64,
+    x_seed: Option<&[Vec<f64>]>,
+) -> Result<Vec<SolvSolution>, String> {
+    let obj = |s: &SolvSolution| -> f64 {
+        s.col_g.iter().zip(s.amounts.iter()).map(|(g, n)| g * n).sum()
+    };
+    let uniform: Vec<Vec<f64>> = groups
+        .iter()
+        .map(|g| vec![1.0 / g.len() as f64; g.len()])
+        .collect();
+    let mut starts: Vec<Vec<Vec<f64>>> = Vec::new();
+    if let Some(seed) = x_seed {
+        if !groups.is_empty() && seed.len() == groups.len() {
+            starts.push(seed.to_vec());
+        }
+    }
+    starts.push(uniform.clone());
+    // lowest-reduced-cost start, from the uniform solution's potentials
+    if !groups.is_empty() {
+        if let Ok(first) = solve_with_x(a, b, c, groups, models, t_k, p_pa, &uniform, false) {
+            let mut best = (f64::INFINITY, 0usize, 0usize);
+            for (k, g) in groups.iter().enumerate() {
+                for (ii, &j) in g.iter().enumerate() {
+                    let dot: f64 = (0..b.len()).map(|comp| a[comp][j] * first.mu[comp]).sum();
+                    let rc = c[j] - dot;
+                    if rc < best.0 {
+                        best = (rc, k, ii);
+                    }
+                }
+            }
+            let mut x2 = uniform.clone();
+            for (ii, v) in x2[best.1].iter_mut().enumerate() {
+                *v = if ii == best.2 { 1.0 } else { 1e-9 };
+            }
+            starts.push(x2);
+        }
+    }
+    let mut out: Vec<SolvSolution> = Vec::new();
+    for start in starts {
+        if let Ok(sol) = solve_with_x(a, b, c, groups, models, t_k, p_pa, &start, false) {
+            let dup = out.iter().any(|o: &SolvSolution| {
+                o.x.iter()
+                    .zip(sol.x.iter())
+                    .all(|(u, v)| {
+                        u.iter()
+                            .zip(v.iter())
+                            .all(|(p, q)| (p - q).abs() < 1e-3)
+                    })
+            });
+            if !dup {
+                out.push(sol);
+            }
+        }
+    }
+    out.sort_by(|u, v| obj(u).partial_cmp(&obj(v)).unwrap_or(std::cmp::Ordering::Equal));
+    if out.is_empty() {
+        return Err("no equilibrium candidate converged".into());
+    }
+    Ok(out)
+}
+
+/// Minimise the column Gibbs energy at fixed component potentials:
+/// `F(x) = sum_i rc_i x_i + Phi(x)` over the simplex, where `rc_i` is the
+/// reduced cost `c_i - a_i.mu` and `Phi` is the site-ideal + van-Laar
+/// mixing term. This is the variational inner problem of the two-level
+/// scheme. It is solved directly by gradient descent in softmax
+/// coordinates `x = softmax(z)` (Armijo backtracking), using the exact
+/// gradient `rc + dPhi/dx` (q-W-q excess partials + site-ideal gradient).
+///
+/// The previous Boltzmann fixed point, `x ~ exp(-(rc + dPhi/dx)/RT)`,
+/// put `ln x` on both sides of the equation (the site-ideal gradient
+/// contains `RT ln a`) and therefore equilibrated as if at 2T (measured
+/// sqrt-law, F11). Minimising `F` has no such double count: the
+/// stationary condition is `rc + dPhi/dx = const`, once. Warm-started
+/// from `x_init`, so continuation tracks the seeded local minimum
+/// instead of jumping to a global softmax draw.
+fn minimize_mixing(
+    rc: &[f64],
+    model: &crate::thermo::SolutionModel,
+    t_k: f64,
+    p_pa: f64,
+    x_init: &[f64],
+) -> Vec<f64> {
+    let n = rc.len();
+    if n <= 1 {
+        return vec![1.0; n];
+    }
+    let value_grad = |x: &[f64]| -> (f64, Vec<f64>) {
+        let mut g: Vec<f64> = rc.to_vec();
+        for (gi, ei) in g.iter_mut().zip(model.excess_partials(x, t_k, p_pa)) {
+            *gi += ei;
+        }
+        for (gi, si) in g.iter_mut().zip(crate::thermo::site_ideal_gradient(model, x, t_k)) {
+            *gi += si;
+        }
+        let f = rc.iter().zip(x).map(|(r, xi)| r * xi).sum::<f64>()
+            + model.site_ideal_g(x, t_k)
+            + model.excess_g(x, t_k, p_pa);
+        (f, g)
+    };
+    let mut z: Vec<f64> = x_init
+        .iter()
+        .map(|v| v.max(1e-12).ln())
+        .collect();
+    let mean = z.iter().sum::<f64>() / n as f64;
+    for v in z.iter_mut() {
+        *v -= mean;
+    }
+    let softmax = |z: &[f64]| -> Vec<f64> {
+        let mx = z.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
+        let w: Vec<f64> = z.iter().map(|v| (v - mx).exp()).collect();
+        let s: f64 = w.iter().sum();
+        w.iter().map(|v| v / s).collect()
+    };
+    let mut x = softmax(&z);
+    for _ in 0..200 {
+        let (f, gx) = value_grad(&x);
+        let gbar: f64 = gx.iter().zip(x.iter()).map(|(g, xi)| g * xi).sum();
+        let gz: Vec<f64> = gx.iter().zip(x.iter()).map(|(g, xi)| xi * (g - gbar)).collect();
+        if gz.iter().map(|v| v.abs()).fold(0.0f64, f64::max) < 1e-6 {
+            break;
+        }
+        // Cap the z-move: gz is in J/mol, so an uncapped step of 1.0
+        // moves z by O(1000) and saturates the softmax to a vertex,
+        // where the gradient vanishes and the descent is trapped.
+        let gz_max = gz.iter().map(|v| v.abs()).fold(0.0f64, f64::max);
+        let mut step = if gz_max > 0.5 { 0.5 / gz_max } else { 1.0 };
+        let mut accepted = false;
+        while step > 1e-9 {
+            let mut zn: Vec<f64> = z.iter().zip(gz.iter()).map(|(zv, gv)| zv - step * gv).collect();
+            let mn = zn.iter().sum::<f64>() / n as f64;
+            for v in zn.iter_mut() {
+                *v -= mn;
+            }
+            let xn = softmax(&zn);
+            let (fn_, _) = value_grad(&xn);
+            let dir: f64 = gz.iter().zip(zn.iter()).zip(z.iter()).map(|((gv, znv), zv)| gv * (znv - zv)).sum();
+            if fn_ <= f + 1e-4 * dir {
+                let dx = xn.iter().zip(x.iter()).map(|(a, b)| (a - b).abs()).fold(0.0f64, f64::max);
+                z = zn;
+                x = xn;
+                accepted = true;
+                if dx < 1e-9 {
+                    return x;
+                }
+                break;
+            }
+            step /= 2.0;
+        }
+        if !accepted {
+            break;
+        }
+    }
+    x
+}
+
 fn solve_with_x(
     a: &[Vec<f64>],
     b: &[f64],
@@ -865,7 +1049,6 @@ fn solve_with_x(
         p_pa,
     );
 
-    let rt = 8.314_462_618 * t_k;
     let mut sol = SolvSolution {
         amounts: vec![0.0; ncols],
         mu: vec![0.0; m],
@@ -928,47 +1111,26 @@ fn solve_with_x(
         // remember the columns this inner LP solved successfully, before
         // the inner update moves them
         good = Some((col_comp.clone(), col_c.clone(), x.clone()));
-        // inner: damped Boltzmann-weighted internal fractions from reduced
-        // costs. Undamped updates overshoot by O(1) and destabilise the
-        // outer cone; 50% relaxation converges without oscillation. The
-        // mixing gradient dPhi/dx_i is the exact q-W-q partial for the
-        // van-Laar excess plus a finite-difference gradient for the
-        // site-ideal term (both are the ambient gradient of the column
-        // Gibbs, so the fixed point is its simplex stationary point).
-        //
-        // F11 (sprint R1, measured): because the site-ideal gradient
-        // enters the softmax exponent, ln x appears on both sides of the
-        // fixed-point equation and simple ideal mixing equilibrates with
-        // exp(-dG/(2RT)) instead of the Gibbs-variational exp(-dG/RT) —
-        // solutions partition as if at 2T. The corrected exponent was
-        // implemented and anchor-tested in R1 (10/12 validation, 4/4
-        // realworld; the sustained-melt anchor leaves its basaltic window
-        // at Mg# 2.5 vs 20-55), and the 2T-effective exponent ships because
-        // the anchor set is the project's ground truth. Pinned by
-        // ideal_binary_follows_boltzmann_not_its_square_root (ignored);
-        // full record in docs/SPRINT_R1.md (F11) and docs/CALIBRATION.md.
+        // inner: minimise each group's column Gibbs energy at the LP
+        // potentials (`minimize_mixing`, variational - see its doc for
+        // why the old Boltzmann fixed point double-counted the ideal
+        // entropy and equilibrated as if at 2T, F11). Warm-started from
+        // the current fractions, so a continuation seed stays in its
+        // basin instead of jumping to a global softmax draw.
         let mut max_dx = 0.0f64;
         for (k, g) in groups.iter().enumerate() {
-            let mk = &models[k];
-            let mu_exc = mk.excess_partials(&x[k], t_k, p_pa);
-            let gs = crate::thermo::site_ideal_gradient(mk, &x[k], t_k);
-            let mut mu_i = Vec::with_capacity(g.len());
-            for (ii, &j) in g.iter().enumerate() {
-                let dot: f64 = (0..m).map(|comp| a[comp][j] * inner.mu[comp]).sum();
-                mu_i.push(c[j] - dot + mu_exc[ii] + gs[ii]);
-            }
-            let mmin = mu_i.iter().cloned().fold(f64::INFINITY, f64::min);
-            let w: Vec<f64> = mu_i
+            let rc: Vec<f64> = g
                 .iter()
-                .map(|v| (-(v - mmin) / rt).clamp(-60.0, 60.0).exp())
+                .map(|&j| {
+                    let dot: f64 = (0..m).map(|comp| a[comp][j] * inner.mu[comp]).sum();
+                    c[j] - dot
+                })
                 .collect();
-            let sw: f64 = w.iter().sum();
-            for ii in 0..g.len() {
-                let target = w[ii] / sw;
-                let nx = 0.5 * x[k][ii] + 0.5 * target;
-                max_dx = max_dx.max((nx - x[k][ii]).abs());
-                x[k][ii] = nx;
-            }
+            let nx = minimize_mixing(&rc, &models[k], t_k, p_pa, &x[k]);
+            max_dx = max_dx.max(
+                nx.iter().zip(x[k].iter()).map(|(a, b)| (a - b).abs()).fold(0.0f64, f64::max),
+            );
+            x[k] = nx;
         }
         rebuild(&mut col_comp, &mut col_c, &x, groups, a, c, models, m, t_k, p_pa);
         sol.x = x.clone();
@@ -1002,39 +1164,27 @@ fn solve_with_x(
     }
     let (mut final_am, mut final_mu, mut final_x) =
         state.ok_or("no feasible basic solution for the bulk")?;
-    // Inner polish: continue the outer/inner alternation after the damped
-    // loop ends, with a backtracking step: the undamped Boltzmann jump can
-    // throw the pseudo-column cone off the bulk, so halve the step until the
-    // rebuilt cone still contains it.
+    // Inner polish: continue the outer/inner alternation after the main
+    // loop ends, with a backtracking step: a full variational jump can
+    // throw the pseudo-column cone off the bulk, so halve the step until
+    // the rebuilt cone still contains it.
     let mut prev = (cc.clone(), cg.clone(), final_x.clone());
     for _ in 0..if frozen { 0 } else { 60 } {
         let mut target: Vec<Vec<f64>> = Vec::with_capacity(groups.len());
         let mut gap = 0.0f64;
         for (k, g) in groups.iter().enumerate() {
-            let mk = &models[k];
-            let mu_exc = mk.excess_partials(&final_x[k], t_k, p_pa);
-            let gs = crate::thermo::site_ideal_gradient(mk, &final_x[k], t_k);
-            let mut neg: Vec<f64> = g
+            let rc: Vec<f64> = g
                 .iter()
-                .enumerate()
-                .map(|(ii, &j)| {
+                .map(|&j| {
                     let dot: f64 = (0..m).map(|comp| a[comp][j] * final_mu[comp]).sum();
-                    c[j] - dot + mu_exc[ii] + gs[ii]
+                    c[j] - dot
                 })
                 .collect();
-            let mmin = neg.iter().cloned().fold(f64::INFINITY, f64::min);
-            let mut z = 0.0;
-            for v in neg.iter_mut() {
-                *v = (-(*v - mmin) / rt).clamp(-60.0, 60.0).exp();
-                z += *v;
-            }
-            for v in neg.iter_mut() {
-                *v /= z;
-            }
-            for ii in 0..g.len() {
-                gap = gap.max((neg[ii] - final_x[k][ii]).abs());
-            }
-            target.push(neg);
+            let nx = minimize_mixing(&rc, &models[k], t_k, p_pa, &final_x[k]);
+            gap = gap.max(
+                nx.iter().zip(final_x[k].iter()).map(|(a, b)| (a - b).abs()).fold(0.0f64, f64::max),
+            );
+            target.push(nx);
         }
         let mut step = 1.0f64;
         let mut accepted = false;
@@ -1080,8 +1230,8 @@ fn solve_with_x(
     // phase is wanted is the reduced cost of its optimally-mixed column,
     // min over the simplex of sum_i x_i (c_i - a_i.mu) + Phi(x), where Phi
     // is the site-ideal + van-Laar mixing term. With the asymmetric model
-    // there is no closed form, so the minimum is found by the same damped
-    // Boltzmann fixed point used in the inner loop. If the minimum is
+    // there is no closed form, so the minimum is found with
+    // `minimize_mixing` from a uniform start. If the minimum is
     // negative, append the column with its optimal internal fractions and
     // re-solve the outer LP once.
     {
@@ -1097,33 +1247,13 @@ fn solve_with_x(
                     c[j] - dot
                 })
                 .collect();
-            // damped fixed point x <- softmax(-(rc + dPhi/dx))
-            let mut xk = vec![1.0 / g.len() as f64; g.len()];
-            for _ in 0..200 {
-                let mu_exc = mk.excess_partials(&xk, t_k, p_pa);
-                let gs = crate::thermo::site_ideal_gradient(mk, &xk, t_k);
-                let mut neg: Vec<f64> = (0..g.len())
-                    .map(|ii| rc[ii] + mu_exc[ii] + gs[ii])
-                    .collect();
-                let mmin = neg.iter().cloned().fold(f64::INFINITY, f64::min);
-                let mut z = 0.0;
-                for v in neg.iter_mut() {
-                    *v = (-(*v - mmin) / rt).clamp(-60.0, 60.0).exp();
-                    z += *v;
-                }
-                for v in neg.iter_mut() {
-                    *v /= z;
-                }
-                let mut dx = 0.0f64;
-                for ii in 0..g.len() {
-                    let nx = 0.5 * xk[ii] + 0.5 * neg[ii];
-                    dx = dx.max((nx - xk[ii]).abs());
-                    xk[ii] = nx;
-                }
-                if dx < 1e-11 {
-                    break;
-                }
-            }
+            let xk = minimize_mixing(
+                &rc,
+                mk,
+                t_k,
+                p_pa,
+                &vec![1.0 / g.len() as f64; g.len()],
+            );
             let mut gain = 0.0;
             for (ii, &r) in rc.iter().enumerate() {
                 gain += xk[ii] * r;
@@ -1347,7 +1477,9 @@ mod mixing_tests {
     }
 
     #[test]
-    #[ignore = "F11 evidence: the shipped exponent double-counts the ideal term (sqrt-law, measured 1.6487 = sqrt e on a neutral binary at dG = RT). This test pins the CORRECTED (Boltzmann) law; it passes only with the corrected exponent implemented and anchor-tested in sprint R1 (docs/SPRINT_R1.md F11, docs/CALIBRATION.md). Run with --ignored after flipping the exponent."]
+    // R7: `minimize_mixing` minimises the column Gibbs energy directly,
+    // so this pins the Boltzmann law (x0/x1 = e), not the old sqrt-law
+    // of the double-counting Boltzmann fixed point.
     fn ideal_binary_follows_boltzmann_not_its_square_root() {
         // One component carried equally by both endmembers, so the
         // reservoir chemical potential cancels from the activity ratio and
@@ -1376,6 +1508,43 @@ mod mixing_tests {
              (a double-counted ideal term gives the sqrt-law {sqrt_law:.4})"
         );
         assert!(balance_residual_solv(&sol, &b) < 1e-9);
+    }
+
+    #[test]
+    fn minimize_mixing_moves_from_uniform_and_respects_rc_order() {
+        let models = crate::thermo::solution_models();
+        let fsp = &models[0];
+        let x = minimize_mixing(&[0.0, 5000.0, 20000.0], fsp, 1200.0, 5e8, &[1.0/3.0; 3]);
+        eprintln!("fsp x={x:?} sum={:.12}", x.iter().sum::<f64>());
+        assert!(x[0] > x[1] && x[1] > x[2], "lowest rc must dominate: {x:?}");
+        // changing rc must change x (warm start is not a fixed return)
+        let x2 = minimize_mixing(&[20000.0, 5000.0, 0.0], fsp, 1200.0, 5e8, &[1.0/3.0; 3]);
+        eprintln!("fsp x2={x2:?}");
+        assert!(x2[2] > 0.8, "reversed rc: lowest-rc member must dominate: {x2:?}");
+    }
+
+    #[test]
+    fn candidates_are_sorted_distinct_and_balanced() {
+        // hydrous basalt at 5 kbar / 1100 C: at least one equilibrium,
+        // sorted by objective, distinct internal fractions, mass-balanced
+        let pairs: Vec<(String, f64)> = [("SiO2", 50.5), ("Al2O3", 14.5), ("CaO", 11.0), ("MgO", 9.0), ("FeO", 10.0), ("Na2O", 2.6), ("K2O", 0.2), ("H2O", 2.2)]
+            .iter().map(|(n, w)| (n.to_string(), *w)).collect();
+        let bulk = crate::thermo::bulk_from_wt_pct(&pairs).unwrap();
+        let sys = crate::thermo::active_system(&bulk);
+        let c = sys.gibbs_at(1373.15, 5e8);
+        let cands = minimize_solutions_candidates(&sys.matrix, &sys.bulk, &c, &sys.groups, &sys.models, 1373.15, 5e8, None).unwrap();
+        assert!(!cands.is_empty());
+        let obj = |s: &SolvSolution| s.col_g.iter().zip(s.amounts.iter()).map(|(g, n)| g * n).sum::<f64>();
+        for w in cands.windows(2) {
+            assert!(obj(&w[0]) <= obj(&w[1]) + 1e-6, "candidates not sorted by objective");
+            assert!(
+                w[0].x.iter().zip(w[1].x.iter()).any(|(u, v)| u.iter().zip(v.iter()).any(|(p, q)| (p - q).abs() >= 1e-3)),
+                "duplicate candidate"
+            );
+        }
+        for sol in &cands {
+            assert!(balance_residual_solv(sol, &sys.bulk) < 1e-6, "candidate does not balance");
+        }
     }
 
     #[test]

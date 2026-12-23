@@ -1,0 +1,147 @@
+{
+ "format": "stratum-study/1",
+ "title": "Naples / Vesuvius \u2014 city slice",
+ "abstract_text": "Real-world probe for Naples / Vesuvius, Italy: live USGS seismicity within 100 km (M2+, since 2026-06-01), a Copernicus GLO-30 DEM window, the bundled GVP and plate-boundary catalogues for context, and a short equilibrium path for a rock representative of the region: Vesuvius tephrite (literature average, not a city measurement).",
+ "authors": [
+  "stratum city campaign R5"
+ ],
+ "layers": [
+  {
+   "id": "seis",
+   "title": "USGS M2+ within 100 km of Naples / Vesuvius since 2026-06-01",
+   "source": {
+    "Live": {
+     "url": "https://earthquake.usgs.gov/fdsnws/event/1/query?format=geojson&latitude=40.852&longitude=14.268&maxradiuskm=100&starttime=2026-06-01&minmagnitude=2",
+     "format": "geojson"
+    }
+   },
+   "citation": "USGS NEIC FDSN web service, live and SHA-256 cached."
+  },
+  {
+   "id": "dem",
+   "title": "Copernicus GLO-30 DEM over Naples / Vesuvius",
+   "source": {
+    "CogDem": {
+     "west": 14.068,
+     "south": 40.652,
+     "east": 14.468,
+     "north": 41.052,
+     "url": "https://copernicus-dem-30m.s3.amazonaws.com/Copernicus_DSM_COG_10_N40_00_E014_00_DEM/Copernicus_DSM_COG_10_N40_00_E014_00_DEM.tif"
+    }
+   },
+   "citation": "Copernicus DEM GLO-30 (AWS Open Data), read by HTTPS range requests."
+  },
+  {
+   "id": "volc",
+   "title": "Holocene volcanoes (bundled GVP catalogue)",
+   "source": {
+    "Bundled": {
+     "name": "volcanoes"
+    }
+   },
+   "citation": "Smithsonian GVP Holocene volcanic catalogue, bundled."
+  },
+  {
+   "id": "bounds",
+   "title": "Plate boundaries (Bird 2003, bundled)",
+   "source": {
+    "Bundled": {
+     "name": "plate-boundaries"
+    }
+   },
+   "citation": "Bird (2003) plate-boundary polygon, bundled."
+  }
+ ],
+ "analyses": [
+  {
+   "kind": "whole-rock-pt",
+   "id": "path",
+   "label": "Vesuvius tephrite (literature average, not a city measurement): diagnostic path",
+   "assay": {
+    "name": "italy-naples",
+    "oxides_wt_pct": [
+     [
+      "SiO2",
+      48.5
+     ],
+     [
+      "Al2O3",
+      17.5
+     ],
+     [
+      "CaO",
+      10.5
+     ],
+     [
+      "MgO",
+      6.5
+     ],
+     [
+      "FeO",
+      8.0
+     ],
+     [
+      "Na2O",
+      3.6
+     ],
+     [
+      "K2O",
+      2.6
+     ],
+     [
+      "H2O",
+      1.4
+     ]
+    ],
+    "citation": "Vesuvius tephrite (literature average, not a city measurement)"
+   },
+   "path": {
+    "p_min_kbar": 4.0,
+    "p_max_kbar": 4.0,
+    "t_min_c": 700.0,
+    "t_max_c": 900.0,
+    "steps": 3
+   }
+  }
+ ],
+ "figures": [
+  {
+   "kind": "map-panel",
+   "id": "map",
+   "title": "Naples / Vesuvius: seismicity, volcanoes, boundaries",
+   "west": 13.768,
+   "south": 40.352,
+   "east": 14.768,
+   "north": 41.352,
+   "layers": [
+    "seis",
+    "volc",
+    "bounds"
+   ],
+   "backdrop": "dem"
+  },
+  {
+   "kind": "line-chart",
+   "id": "chart",
+   "title": "Vesuvius tephrite (literature average, not a city measurement): feldspar and melt along the path",
+   "x_label": "T (C)",
+   "y_label": "mol / wt%",
+   "from": "path",
+   "series": [
+    "phase:feldspar",
+    "derived:melt_wt_pct"
+   ]
+  }
+ ],
+ "paper": {
+  "template": "journal-a4",
+  "references": [
+   {
+    "key": "usgs",
+    "citation": "USGS NEIC FDSN (2026).",
+    "doi": null
+   }
+  ],
+  "out_name": "paper.pdf"
+ }
+}

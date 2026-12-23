@@ -1,0 +1,147 @@
+{
+ "format": "stratum-study/1",
+ "title": "Catania / Etna \u2014 city slice",
+ "abstract_text": "Real-world probe for Catania / Etna, Italy: live USGS seismicity within 100 km (M2+, since 2026-06-01), a Copernicus GLO-30 DEM window, the bundled GVP and plate-boundary catalogues for context, and a short equilibrium path for a rock representative of the region: Etna hawaiite (literature average).",
+ "authors": [
+  "stratum city campaign R5"
+ ],
+ "layers": [
+  {
+   "id": "seis",
+   "title": "USGS M2+ within 100 km of Catania / Etna since 2026-06-01",
+   "source": {
+    "Live": {
+     "url": "https://earthquake.usgs.gov/fdsnws/event/1/query?format=geojson&latitude=37.508&longitude=15.083&maxradiuskm=100&starttime=2026-06-01&minmagnitude=2",
+     "format": "geojson"
+    }
+   },
+   "citation": "USGS NEIC FDSN web service, live and SHA-256 cached."
+  },
+  {
+   "id": "dem",
+   "title": "Copernicus GLO-30 DEM over Catania / Etna",
+   "source": {
+    "CogDem": {
+     "west": 14.883,
+     "south": 37.308,
+     "east": 15.283,
+     "north": 37.708,
+     "url": "https://copernicus-dem-30m.s3.amazonaws.com/Copernicus_DSM_COG_10_N37_00_E015_00_DEM/Copernicus_DSM_COG_10_N37_00_E015_00_DEM.tif"
+    }
+   },
+   "citation": "Copernicus DEM GLO-30 (AWS Open Data), read by HTTPS range requests."
+  },
+  {
+   "id": "volc",
+   "title": "Holocene volcanoes (bundled GVP catalogue)",
+   "source": {
+    "Bundled": {
+     "name": "volcanoes"
+    }
+   },
+   "citation": "Smithsonian GVP Holocene volcanic catalogue, bundled."
+  },
+  {
+   "id": "bounds",
+   "title": "Plate boundaries (Bird 2003, bundled)",
+   "source": {
+    "Bundled": {
+     "name": "plate-boundaries"
+    }
+   },
+   "citation": "Bird (2003) plate-boundary polygon, bundled."
+  }
+ ],
+ "analyses": [
+  {
+   "kind": "whole-rock-pt",
+   "id": "path",
+   "label": "Etna hawaiite (literature average): diagnostic path",
+   "assay": {
+    "name": "italy-catania",
+    "oxides_wt_pct": [
+     [
+      "SiO2",
+      48.0
+     ],
+     [
+      "Al2O3",
+      15.0
+     ],
+     [
+      "CaO",
+      10.8
+     ],
+     [
+      "MgO",
+      6.0
+     ],
+     [
+      "FeO",
+      9.0
+     ],
+     [
+      "Na2O",
+      2.9
+     ],
+     [
+      "K2O",
+      1.6
+     ],
+     [
+      "H2O",
+      0.9
+     ]
+    ],
+    "citation": "Etna hawaiite (literature average)"
+   },
+   "path": {
+    "p_min_kbar": 4.0,
+    "p_max_kbar": 4.0,
+    "t_min_c": 700.0,
+    "t_max_c": 900.0,
+    "steps": 3
+   }
+  }
+ ],
+ "figures": [
+  {
+   "kind": "map-panel",
+   "id": "map",
+   "title": "Catania / Etna: seismicity, volcanoes, boundaries",
+   "west": 14.583,
+   "south": 37.008,
+   "east": 15.583,
+   "north": 38.008,
+   "layers": [
+    "seis",
+    "volc",
+    "bounds"
+   ],
+   "backdrop": "dem"
+  },
+  {
+   "kind": "line-chart",
+   "id": "chart",
+   "title": "Etna hawaiite (literature average): feldspar and melt along the path",
+   "x_label": "T (C)",
+   "y_label": "mol / wt%",
+   "from": "path",
+   "series": [
+    "phase:feldspar",
+    "derived:melt_wt_pct"
+   ]
+  }
+ ],
+ "paper": {
+  "template": "journal-a4",
+  "references": [
+   {
+    "key": "usgs",
+    "citation": "USGS NEIC FDSN (2026).",
+    "doi": null
+   }
+  ],
+  "out_name": "paper.pdf"
+ }
+}

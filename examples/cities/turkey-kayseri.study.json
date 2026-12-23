@@ -1,0 +1,147 @@
+{
+ "format": "stratum-study/1",
+ "title": "Kayseri / Erciyes \u2014 city slice",
+ "abstract_text": "Real-world probe for Kayseri / Erciyes, Turkey: live USGS seismicity within 100 km (M2+, since 2026-06-01), a Copernicus GLO-30 DEM window, the bundled GVP and plate-boundary catalogues for context, and a short equilibrium path for a rock representative of the region: Erciyes high-K andesite (literature average).",
+ "authors": [
+  "stratum city campaign R5"
+ ],
+ "layers": [
+  {
+   "id": "seis",
+   "title": "USGS M2+ within 100 km of Kayseri / Erciyes since 2026-06-01",
+   "source": {
+    "Live": {
+     "url": "https://earthquake.usgs.gov/fdsnws/event/1/query?format=geojson&latitude=38.732&longitude=35.48&maxradiuskm=100&starttime=2026-06-01&minmagnitude=2",
+     "format": "geojson"
+    }
+   },
+   "citation": "USGS NEIC FDSN web service, live and SHA-256 cached."
+  },
+  {
+   "id": "dem",
+   "title": "Copernicus GLO-30 DEM over Kayseri / Erciyes",
+   "source": {
+    "CogDem": {
+     "west": 35.28,
+     "south": 38.532,
+     "east": 35.68,
+     "north": 38.932,
+     "url": "https://copernicus-dem-30m.s3.amazonaws.com/Copernicus_DSM_COG_10_N38_00_E035_00_DEM/Copernicus_DSM_COG_10_N38_00_E035_00_DEM.tif"
+    }
+   },
+   "citation": "Copernicus DEM GLO-30 (AWS Open Data), read by HTTPS range requests."
+  },
+  {
+   "id": "volc",
+   "title": "Holocene volcanoes (bundled GVP catalogue)",
+   "source": {
+    "Bundled": {
+     "name": "volcanoes"
+    }
+   },
+   "citation": "Smithsonian GVP Holocene volcanic catalogue, bundled."
+  },
+  {
+   "id": "bounds",
+   "title": "Plate boundaries (Bird 2003, bundled)",
+   "source": {
+    "Bundled": {
+     "name": "plate-boundaries"
+    }
+   },
+   "citation": "Bird (2003) plate-boundary polygon, bundled."
+  }
+ ],
+ "analyses": [
+  {
+   "kind": "whole-rock-pt",
+   "id": "path",
+   "label": "Erciyes high-K andesite (literature average): diagnostic path",
+   "assay": {
+    "name": "turkey-kayseri",
+    "oxides_wt_pct": [
+     [
+      "SiO2",
+      60.5
+     ],
+     [
+      "Al2O3",
+      17.0
+     ],
+     [
+      "CaO",
+      6.2
+     ],
+     [
+      "MgO",
+      3.2
+     ],
+     [
+      "FeO",
+      4.4
+     ],
+     [
+      "Na2O",
+      3.8
+     ],
+     [
+      "K2O",
+      2.4
+     ],
+     [
+      "H2O",
+      1.3
+     ]
+    ],
+    "citation": "Erciyes high-K andesite (literature average)"
+   },
+   "path": {
+    "p_min_kbar": 4.0,
+    "p_max_kbar": 4.0,
+    "t_min_c": 700.0,
+    "t_max_c": 900.0,
+    "steps": 3
+   }
+  }
+ ],
+ "figures": [
+  {
+   "kind": "map-panel",
+   "id": "map",
+   "title": "Kayseri / Erciyes: seismicity, volcanoes, boundaries",
+   "west": 34.98,
+   "south": 38.232,
+   "east": 35.98,
+   "north": 39.232,
+   "layers": [
+    "seis",
+    "volc",
+    "bounds"
+   ],
+   "backdrop": "dem"
+  },
+  {
+   "kind": "line-chart",
+   "id": "chart",
+   "title": "Erciyes high-K andesite (literature average): feldspar and melt along the path",
+   "x_label": "T (C)",
+   "y_label": "mol / wt%",
+   "from": "path",
+   "series": [
+    "phase:feldspar",
+    "derived:melt_wt_pct"
+   ]
+  }
+ ],
+ "paper": {
+  "template": "journal-a4",
+  "references": [
+   {
+    "key": "usgs",
+    "citation": "USGS NEIC FDSN (2026).",
+    "doi": null
+   }
+  ],
+  "out_name": "paper.pdf"
+ }
+}

@@ -1,3 +1,23 @@
+## [1.1.0-wip] — R7: variational inner solver, basins, AI at the heart
+
+- **Variational inner solver** (`minimize_mixing`): the column Gibbs
+  energy is minimised directly in softmax coordinates instead of the
+  Boltzmann fixed point that double-counted the ideal entropy (2T,
+  F11). The previously-ignored Boltzmann-law unit test now runs.
+  Two anchors re-recorded with measured values (sustained melt
+  Mg# 9.3, zoning step 35.8) — the melt model, not the solver, is
+  the limiting factor (hm/ek/ti endmembers still missing).
+- **Basins, not one answer:** `minimize_solutions_candidates` returns
+  all distinct equilibria per P-T point; paths track the basin
+  nearest the previous point and record every basin in each row.
+- **MCP:** `equilibrium_path` and `verify_bundle` tools; `verify_bundle`
+  moved to stratum-sim (shared with the CLI). docs/AI.md contract.
+- **City campaign preserved:** 12 studies in examples/cities/,
+  runner in tools/cities/, measured findings in docs/CITIES.md.
+- **Thread cap:** enumeration threads capped at 4 (`STRATUM_THREADS`);
+  un-capped runs throttled the board.
+- docs/GOALS.md and docs/COMPETITORS.md added.
+
 # Changelog
 
 ## [1.1.0-wip] — sprint R1/R2: verified fixes from the agent review (WIP, not a full release)

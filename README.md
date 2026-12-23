@@ -81,9 +81,12 @@ cargo build --release --workspace
 
 ## Honest limitations
 
-- The solver's inner Boltzmann fixed point double-counts the ideal entropy:
-  solutions partition as if at 2T (measured, corrected exponent tested and
-  rejected on anchor grounds — `docs/SPRINT_R1.md` F11, `docs/CALIBRATION.md`).
+- The solver is multi-stable: several self-consistent equilibria coexist at
+  one P–T point. Paths record every basin (`basins` in results) and track
+  the one nearest the previous point; the AI harness picks by geological
+  context, not by lowest objective alone. The inner solver is variational
+  (R7, `minimize_mixing`) — the old Boltzmann fixed point double-counted
+  the ideal entropy (2T, measured in `docs/CALIBRATION.md` F11).
 - The melt activity model is a truncated burnman liq_G25w (9 of 12 endmembers;
   the hm/ek/ti liquids are deferred), which over-stabilises melt by ~11–15
   kJ/mol at basaltic composition and pushes the sustained solidus high.
@@ -109,6 +112,10 @@ cargo build --release --workspace
   the macos x86_64 gap.
 - [docs/CALIBRATION.md](docs/CALIBRATION.md) — the thermodynamic models and
   their validation anchors.
+- [docs/CITIES.md](docs/CITIES.md) — the 12-city real-world campaign and its flaws.
+- [docs/COMPETITORS.md](docs/COMPETITORS.md) — honest comparison with Perple_X,
+  THERMOCALC, burnman and MELTS.
+- [docs/AI.md](docs/AI.md) — the MCP contract for AI harnesses.
 
 ## License
 

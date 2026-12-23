@@ -152,7 +152,7 @@ fn run() -> Result<(), String> {
             let dir = positional
                 .get(1)
                 .ok_or_else(|| "verify needs a bundle directory".to_string())?;
-            verify_bundle(std::path::Path::new(dir))
+            stratum_sim::verify_bundle(std::path::Path::new(dir))
         }
         "paper" => {
             let dir = positional
@@ -293,76 +293,6 @@ fn run_and_maybe_paper(
     Ok(message)
 }
 
-fn verify_bundle(dir: &std::path::Path) -> Result<String, String> {
-    let receipts_text = std::fs::read_to_string(dir.join("receipts.json"))
-        .map_err(|e| format!("receipts.json: {e}"))?;
-    let receipts: Vec<stratum_core::receipt::Receipt> =
-        serde_json::from_str(&receipts_text).map_err(|e| e.to_string())?;
-    let results_text = std::fs::read_to_string(dir.join("results.json"))
-        .map_err(|e| format!("results.json: {e}"))?;
-    let results: serde_json::Value =
-        serde_json::from_str(&results_text).map_err(|e| e.to_string())?;
-    // Every receipt's inputs are re-derivable offline: the pinned study
-    // document carries the layer specs, the analysis assays/paths and the
-    // figure specs in exactly the shapes that were digested at run time
-    // (canonical JSON quantises floats, so the round trip is exact).
-    let study_text = std::fs::read_to_string(dir.join("study.json"))
-        .map_err(|e| format!("study.json: {e}"))?;
-    let study: serde_json::Value =
-        serde_json::from_str(&study_text).map_err(|e| e.to_string())?;
-    let find = |section: &str, id: &str| -> Result<serde_json::Value, String> {
-        study
-            .get(section)
-            .and_then(|v| v.as_array())
-            .into_iter()
-            .flatten()
-            .find(|e| e.get("id").and_then(|v| v.as_str()) == Some(id))
-            .cloned()
-            .ok_or_else(|| format!("receipt input: study.{section} has no entry {id:?}"))
-    };
-
-    let mut checked = 0usize;
-    for receipt in &receipts {
-        let (inputs, outputs) = if receipt.kind == "analysis" {
-            let entry = find("analyses", &receipt.id)?;
-            (
-                serde_json::json!({
-                    "assay": entry.get("assay").cloned().unwrap_or(serde_json::Value::Null),
-                    "path": entry.get("path").cloned().unwrap_or(serde_json::Value::Null),
-                }),
-                results
-                    .get(&receipt.id)
-                    .cloned()
-                    .ok_or_else(|| format!("receipt {}: no result entry", receipt.id))?,
-            )
-        } else if receipt.kind == "figure" {
-            let name = receipt.id.strip_prefix("figure:").unwrap_or(&receipt.id);
-            let entry = find("figures", name)?;
-            let svg = std::fs::read(dir.join("figures").join(format!("{name}.svg")))
-                .map_err(|e| e.to_string())?;
-            (
-                serde_json::json!({ "spec": entry }),
-                serde_json::json!({ "sha256": stratum_core::receipt::sha256_hex(&svg) }),
-            )
-        } else {
-            let name = receipt.id.strip_prefix("layer:").unwrap_or(&receipt.id);
-            let entry = find("layers", name)?;
-            let layer = std::fs::read(dir.join("layers").join(format!("{name}.json")))
-                .map_err(|e| e.to_string())?;
-            (
-                serde_json::json!({ "spec": entry }),
-                serde_json::from_slice::<serde_json::Value>(&layer)
-                    .unwrap_or(serde_json::Value::Null),
-            )
-        };
-        stratum_core::receipt::verify_receipt(receipt, &inputs, &outputs)?;
-        checked += 1;
-    }
-    Ok(format!(
-        "verified {checked} of {} receipts (outputs and inputs)",
-        receipts.len()
-    ))
-}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -414,7 +344,7 @@ mod tests {
     fn verify_passes_and_catches_tampering_and_missing_inputs() {
         let dir = temp("verify");
         write_min_bundle(&dir, Some([1.0, 2.0, 3.0, 4.0]));
-        let msg = verify_bundle(&dir).unwrap();
+        let msg = stratum_sim::verify_bundle(&dir).unwrap();
         assert!(msg.contains("1 of 1"), "{msg}");
         assert!(msg.contains("inputs"), "message must say inputs are checked");
 
@@ -424,7 +354,7 @@ mod tests {
                 .unwrap();
         v["points"] = json!([{"lat": 1.0, "lon": 2.0}]);
         std::fs::write(dir.join("layers").join("x.json"), v.to_string()).unwrap();
-        let err = verify_bundle(&dir).unwrap_err();
+        let err = stratum_sim::verify_bundle(&dir).unwrap_err();
         assert!(err.contains("outputs digest"), "{err}");
         assert!(err.contains("!= recomputed"), "{err}");
 
@@ -435,7 +365,7 @@ mod tests {
         )
         .unwrap();
         std::fs::remove_file(dir.join("study.json")).unwrap();
-        let err = verify_bundle(&dir).unwrap_err();
+        let err = stratum_sim::verify_bundle(&dir).unwrap_err();
         assert!(err.contains("study.json"), "{err}");
         let _ = std::fs::remove_dir_all(&dir);
     }

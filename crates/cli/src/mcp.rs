@@ -33,6 +33,30 @@ fn tools() -> Vec<(&'static str, &'static str, Value)> {
         }),
     ),
     (
+        "equilibrium_path",
+        "Equilibrium phases along a P-T path for a whole-rock assay (oxides wt%, T/P range, steps). Returns every row with all distinct basins (coexisting equilibria) - pick by geological context, not by lowest objective alone",
+        json!({
+            "type": "object",
+            "properties": {
+                "oxides": { "type": "object", "description": "oxide name -> wt%, e.g. {\"SiO2\": 50.5}" },
+                "t_min_c": { "type": "number" }, "t_max_c": { "type": "number" },
+                "p_min_kbar": { "type": "number" }, "p_max_kbar": { "type": "number" },
+                "steps": { "type": "integer" },
+                "name": { "type": "string" }, "citation": { "type": "string" },
+            },
+            "required": ["oxides", "t_min_c", "t_max_c", "p_min_kbar", "p_max_kbar", "steps"],
+        }),
+    ),
+    (
+        "verify_bundle",
+        "Re-verify every receipt (inputs and outputs) of a study bundle directory",
+        json!({
+            "type": "object",
+            "properties": { "bundle_dir": { "type": "string" } },
+            "required": ["bundle_dir"],
+        }),
+    ),
+    (
         "build_paper",
         "Compile an existing study bundle directory to a typst PDF",
         json!({
@@ -114,8 +138,10 @@ fn call_tool(name: &str, args: &Value) -> Result<Value, String> {
     match name {
         "list_layers" => {
             let mut layers = vec![
-                json!({ "id": "volcanoes", "kind": "bundled" }),
-                json!({ "id": "plate-boundaries", "kind": "bundled" }),
+                json!({ "id": "volcanoes", "kind": "bundled", "citation": "Smithsonian GVP (bundled edition)" }),
+                json!({ "id": "plate-boundaries", "kind": "bundled", "citation": "Bird (2003)" }),
+                json!({ "id": "usgs-fdsn", "kind": "live", "note": "seismicity via usgs_eq_query(lat, lon, radius_km, starttime)" }),
+                json!({ "id": "copernicus-glo30", "kind": "live", "note": "COG DEM by tile name Nxx_00_Eyyy_00" }),
             ];
             if let Some(url) = args.get("url").and_then(Value::as_str) {
                 layers.push(json!({ "id": "custom", "kind": "live", "url": url }));
@@ -149,6 +175,25 @@ fn call_tool(name: &str, args: &Value) -> Result<Value, String> {
             );
             let bundle = stratum_sim::run_study(&doc, &out)?;
             Ok(bundle.summary)
+        }
+        "equilibrium_path" => {
+            let oxides_obj = args.get("oxides").and_then(Value::as_object).ok_or("equilibrium_path needs oxides object")?;
+            let num = |k: &str| args.get(k).and_then(Value::as_f64).ok_or_else(|| format!("equilibrium_path needs {k}"));
+            let steps = args.get("steps").and_then(Value::as_u64).ok_or("equilibrium_path needs steps")? as usize;
+            let assay = stratum_core::types::WholeRockAssay {
+                name: args.get("name").and_then(Value::as_str).unwrap_or("mcp-assay").to_string(),
+                oxides_wt_pct: oxides_obj.iter().map(|(k, v)| v.as_f64().map(|w| (k.clone(), w)).ok_or_else(|| format!("oxide {k} not a number"))).collect::<Result<Vec<_>, _>>()?,
+                citation: args.get("citation").and_then(Value::as_str).unwrap_or("via stratum MCP").to_string(),
+            };
+            let path = stratum_core::types::PtPath {
+                p_min_kbar: num("p_min_kbar")?, p_max_kbar: num("p_max_kbar")?,
+                t_min_c: num("t_min_c")?, t_max_c: num("t_max_c")?, steps,
+            };
+            stratum_sim::run_whole_rock_pt(&assay, &path)
+        }
+        "verify_bundle" => {
+            let dir = args.get("bundle_dir").and_then(Value::as_str).ok_or("verify_bundle needs bundle_dir")?;
+            Ok(json!({ "result": stratum_sim::verify_bundle(std::path::Path::new(dir))? }))
         }
         "build_paper" => {
             let dir = args

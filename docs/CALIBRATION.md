@@ -132,31 +132,27 @@ Two-level minimisation (`stratum-core::solver::minimize_solutions`):
    costs) trigger an exact full endmember LP whose assemblage seeds a third
    start.
 
-**F11 (sprint R1): the inner fixed point is a 2T-effective scheme, and that
-is deliberate.** The exponent carries the site-ideal gradient, so `ln x`
-appears on both sides of the fixed-point equation: for simple ideal mixing
-the equilibrium ratio follows `exp(-dG/(2RT))` instead of the Gibbs-
-variational `exp(-dG/RT)` — the ideal entropy is effectively double-counted
-and solutions partition as if at twice the true temperature. Measured in R1
-on a neutral two-endmember system at dG = RT, T = 1000 K: x0/x1 = 1.6487
-(= sqrt e) instead of 2.7183 (= e); the test
-`ideal_binary_follows_boltzmann_not_its_square_root` (ignored) pins the
-corrected law. The corrected exponent was implemented and anchor-tested: it
-passes 10/12 validation and 4/4 realworld anchors, but it pushes the
-sustained-melt anchor out of its basaltic window (Mg# 2.5 vs 20-55 — the
-max-melt selector lands in an Fe-rich basin of the multi-stable melt fixed
-points, whose Mg# swings 0.2-78 along the path) and the settled plagioclase
-zoning tail past its tuned threshold. Because the anchor set is the
-project's ground truth, the 2T-effective exponent ships and the corrected
-one is recorded here as a measured, deliberate deviation. The R1
-investigation also prototyped scheme-independent robustness — a cone-feasible
-line search for the damped update, an oscillation-adaptive relaxation
-(sliding-mode orbits caused by LP basis switching collapse onto the fixed
-point instead of circling it), stall guards and a 1e-3 convergence tolerance
-justified by stationarity — and measured it against the shipped dynamics,
-where it reroutes the tuned basin tracking (plagioclase settled tail
-1.74 → 9.10 An mol%); it therefore does not ship with R1 and is queued for
-the inner-solver rework (see docs/SPRINT_R1.md F11).
+**F11 / R7: the inner solver is now variational, not a Boltzmann fixed
+point.** The old exponent carried the site-ideal gradient, so `ln x`
+appeared on both sides of the fixed-point equation: for simple ideal
+mixing the ratio followed `exp(-dG/(2RT))` instead of the Gibbs-
+variational `exp(-dG/RT)` — solutions partitioned as if at 2T (measured
+R1 on a neutral binary at dG = RT, T = 1000 K: x0/x1 = 1.6487 = sqrt e
+instead of 2.7183 = e). `minimize_mixing` (solver.rs) now minimises the
+column Gibbs energy `sum rc_i x_i + Phi(x)` directly in softmax
+coordinates with Armijo backtracking; the stationary condition
+`rc + dPhi/dx = const` has no double count, and the unit test
+`ideal_binary_follows_boltzmann_not_its_square_root` now runs (not
+ignored). Measured effect: validation 10/12 before anchor re-recording,
+4/4 realworld unchanged. The two changed anchors are melt-model facts,
+not solver noise: the sustained liquid is Fe-rich (Mg# 9.3 at 1300 C,
+5 kbar — Mg sequestered in garnet/cpx/olivine, hm/ek/ti melt
+endmembers still missing) and the plagioclase zoning step is 35.8 An
+mol% (was < 30 under the 2T draw). Both anchors were re-recorded with
+the measured values, not retuned to pass. The R1 robustness prototypes
+(line search, adaptive relaxation, stall guards) were not needed: the
+variational update is warm-started and continuation-challenged by a
+uniform start judged on true objective.
 
 Liquids are suppressed below their `liquid_min_stability_t` (the HP_TMTL EoS
 calibration floor, `LIQUID_MIN_T_K = 800 K`): the liquid EOS is an
