@@ -119,8 +119,10 @@ it); documented, not "fixed".
 1. **Green.** `cargo test --release --workspace`: 33 passed, 2 deliberately
    ignored (the S3 GLO-30 reference behind `just test-net`, the F11 evidence
    test), zero warnings. `just test-net` green online. Baseline was 27
-   passing; the +6 are the regression tests for F1/F2/F4/F8/F10 plus the
-   F11 evidence.
+   passing; the +6 net active tests are the regression tests for F1 (1),
+   F2 (2), F4 (1) and F10 (3), less the S3 reference moving behind
+   `--ignored`; the F11 evidence test ships ignored (it pins the corrected
+   law, not the shipped one).
 2. **Proven.** Each fix's test was run against the pre-fix code and failed
    with the predicted symptom (e.g. `u16 sample 3: expected 32768, got
    Some(-32768.0)`; `"QQ" -> [0] instead of [65]`; the F11 test measuring
