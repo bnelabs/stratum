@@ -270,38 +270,16 @@ fn minimize_dispatch(a: &[Vec<f64>], b: &[f64], c: &[f64]) -> Result<Solution, S
     // faster, but its draw loses the solidus and melt-trend anchors).
     // STRATUM_SIMPLEX=1 opts into the simplex as primary with the
     // enumeration as fallback; STRATUM_SIMPLEX=0 forces the enumeration.
-    let mode = std::env::var("STRATUM_SIMPLEX").unwrap_or_default();
-    if mode == "0" {
-        return minimize_inner(a, b, c);
-    }
-    if mode != "1" {
+    // Default: simplex primary, enumeration fallback on any error.
+    // STRATUM_SIMPLEX=0 forces the enumeration. The two-level scheme
+    // is chaotic at the 1e-10 level, so the choice is a basin draw,
+    // not an accuracy difference - and every basin is recorded now.
+    if std::env::var("STRATUM_SIMPLEX").as_deref() == Ok("0") {
         return minimize_inner(a, b, c);
     }
     match minimize_simplex(a, b, c) {
-        Ok(s) => {
-            if cfg!(feature = "timing-probe") {
-                use std::sync::atomic::{AtomicU64, Ordering};
-                static OK: AtomicU64 = AtomicU64::new(0);
-                OK.fetch_add(1, Ordering::Relaxed);
-            }
-            Ok(s)
-        }
-        Err(e) if e.starts_with("simplex") => {
-            if mode == "1" {
-                return Err(e);
-            }
-            if cfg!(feature = "timing-probe") {
-                use std::sync::atomic::{AtomicU64, Ordering};
-                static FB: AtomicU64 = AtomicU64::new(0);
-                static OK: AtomicU64 = AtomicU64::new(0);
-                let n = FB.fetch_add(1, Ordering::Relaxed) + 1;
-                if n % 50 == 0 {
-                    eprintln!("[timing] simplex fallbacks={n} simplex_ok={}", OK.load(Ordering::Relaxed));
-                }
-            }
-            minimize_inner(a, b, c)
-        }
-        Err(e) => Err(e),
+        Ok(s) => Ok(s),
+        Err(_) => minimize_inner(a, b, c),
     }
 }
 
@@ -784,7 +762,7 @@ pub fn minimize_solutions(
                     x3[k] = g.iter().map(|&j| (fb.amounts[j] / total).max(1e-9)).collect();
                 }
             }
-            if let Ok(s3) = solve_with_x(a, b, c, groups, models, t_k, p_pa, &x3, true) {
+            if let Ok(s3) = solve_with_x(a, b, c, groups, models, t_k, p_pa, &x3, false) {
                 if std::env::var_os("STRATUM_DEBUG").is_some() {
                     eprintln!("[ms]   s3 obj={:.1} melt={:.4}", obj(&s3), melt_amt(&s3));
                 }
