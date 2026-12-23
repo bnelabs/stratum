@@ -149,13 +149,14 @@ points, whose Mg# swings 0.2-78 along the path) and the settled plagioclase
 zoning tail past its tuned threshold. Because the anchor set is the
 project's ground truth, the 2T-effective exponent ships and the corrected
 one is recorded here as a measured, deliberate deviation. The R1
-investigation also produced scheme-independent robustness that ships
-regardless: a cone-feasible line search for the damped update, an
-oscillation-adaptive relaxation (the step halves whenever the accepted step
-stops shrinking — sliding-mode orbits caused by LP basis switching collapse
-onto the fixed point instead of circling it), stall guards, and a 1e-3
-convergence tolerance justified by stationarity (a 1e-3 fraction error moves
-the column Gibbs by O(1e-8 J/mol), far below every consumer's rtol).
+investigation also prototyped scheme-independent robustness — a cone-feasible
+line search for the damped update, an oscillation-adaptive relaxation
+(sliding-mode orbits caused by LP basis switching collapse onto the fixed
+point instead of circling it), stall guards and a 1e-3 convergence tolerance
+justified by stationarity — and measured it against the shipped dynamics,
+where it reroutes the tuned basin tracking (plagioclase settled tail
+1.74 → 9.10 An mol%); it therefore does not ship with R1 and is queued for
+the inner-solver rework (see docs/SPRINT_R1.md F11).
 
 Liquids are suppressed below their `liquid_min_stability_t` (the HP_TMTL EoS
 calibration floor, `LIQUID_MIN_T_K = 800 K`): the liquid EOS is an

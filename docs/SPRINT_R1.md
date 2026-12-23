@@ -67,17 +67,25 @@ anchor grossly (Mg# 2.5) while the halved response keeps all twelve. The
 deviation is documented in `docs/CALIBRATION.md` (Solution scheme, F11 note)
 so no future reader mistakes the √-law for an accident.
 
-**Scheme-independent robustness from the investigation (ships regardless):**
-the damped update is now a cone-feasible **line search** (a cone-missing
-step no longer wastes a whole iteration on a restore); **oscillation-
-adapted relaxation** (the step halves whenever the accepted step stops
-shrinking — the LP-basis-switching sliding-mode orbits collapse onto the
-fixed point instead of circling: the melt path went from 46 non-converging
-iterations to convergence, and the plagioclase test from 283 s to 17.7 s);
-stall guards in both alternation loops; and a 1e-3 convergence tolerance
-justified by stationarity (O(δ²) in the column Gibbs). The `prev_x`
-continuation seed remains a heuristic (the damped loop re-converges from
-it); documented, not "fixed".
+**Scheme-independent robustness from the investigation (prototyped,
+measured, NOT shipped):** a cone-feasible **line search** for the damped
+update (a cone-missing step no longer wastes a whole iteration on a
+restore), **oscillation-adapted relaxation** (the step halves whenever the
+accepted step stops shrinking — the LP-basis-switching sliding-mode orbits
+collapse onto the fixed point instead of circling: under the corrected
+exponent the melt path went from 46 non-converging iterations to
+convergence, and the plagioclase test from 283 s to 17.7 s with a 0.18
+An mol% tail), stall guards in both alternation loops, and a 1e-3
+convergence tolerance justified by stationarity (O(δ²) in the column
+Gibbs). These were measured against the shipped 2T dynamics as well — and
+there they reroute the tuned basin tracking (the plagioclase settled tail
+moves 1.74 → 9.10 An mol%, five subsolidus points instead of nine), so
+they do not ship with this sprint; the prototype is preserved in the sprint
+history (commit `5d22ce1`'s parent work and this document) for the
+inner-solver rework, where a Newton polish or a warm-start simplex would
+make the orbit problem disappear instead of being damped around. The
+`prev_x` continuation seed remains a heuristic (the damped loop
+re-converges from it); documented, not "fixed".
 
 ### Verified NOT bugs (reported honestly)
 
