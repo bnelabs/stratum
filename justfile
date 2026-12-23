@@ -8,6 +8,11 @@ check:
 test:
     cargo test --workspace
 
+# live-network tests (the S3 GLO-30 reference patch), kept out of `just test`
+# so the offline gate stays green; run before every release
+test-net:
+    cargo test --release -p stratum-data -- --ignored
+
 # release build into a task-scoped dir; CI-less releases are built here and uploaded with gh
 build:
     CARGO_TARGET_DIR=target cargo build --release --workspace

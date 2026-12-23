@@ -34,6 +34,7 @@ pub fn fetch_cached(url: &str) -> Result<Vec<u8>, String> {
     let mut reader = response.into_reader();
     let mut body: Vec<u8> = Vec::new();
     let mut buf = [0u8; 16384];
+    let cap = 64 * 1024 * 1024;
     loop {
         let n = std::io::Read::read(&mut reader, &mut buf)
             .map_err(|e| format!("read body: {e}"))?;
@@ -41,14 +42,24 @@ pub fn fetch_cached(url: &str) -> Result<Vec<u8>, String> {
             break;
         }
         body.extend_from_slice(&buf[..n]);
-        if body.len() >= 64 * 1024 * 1024 {
-            break;
+        // A silent break here truncated oversized responses mid-stream and
+        // cached the corrupt prefix; error instead so callers see the truth.
+        if body.len() > cap {
+            return Err(format!(
+                "GET {url}: response exceeds the {cap}-byte cache cap"
+            ));
         }
     }
     if body.is_empty() {
         return Err(format!("empty response from {url}"));
     }
-    let tmp = path.with_extension("tmp");
+    // Unique tmp name: a fixed ".tmp" suffix races when two fetches run
+    // concurrently (both write the same file before either renames it).
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let tmp = path.with_extension(format!("{}.{}.tmp", std::process::id(), nanos));
     std::fs::write(&tmp, &body).map_err(|e| format!("write cache: {e}"))?;
     std::fs::rename(&tmp, &path).map_err(|e| format!("rename cache: {e}"))?;
     Ok(body)

@@ -51,6 +51,7 @@ impl<'a> BitReader<'a> {
 }
 
 /// Canonical Huffman table built from code lengths (as in RFC 1951 3.2.2).
+#[derive(Debug)]
 pub struct Huffman {
     counts: [u16; 16],
     symbols: Vec<u16>,
@@ -58,8 +59,16 @@ pub struct Huffman {
 
 impl Huffman {
     pub fn new(lengths: &[u8]) -> Result<Self, String> {
+        if lengths.len() > u16::MAX as usize {
+            return Err("deflate: too many code lengths".into());
+        }
         let mut counts = [0u16; 16];
         for &l in lengths {
+            // counts is indexed by code length; a malformed table with an
+            // entry > 15 would otherwise panic instead of erroring
+            if l > 15 {
+                return Err(format!("deflate: code length {l} exceeds 15"));
+            }
             counts[l as usize] += 1;
         }
         counts[0] = 0;
@@ -281,5 +290,116 @@ mod tests {
         }
         let out = inflate(&bytes, 7).expect("stored inflate");
         assert_eq!(&out, b"abcdefg");
+    }
+
+    /// LSB-first bit emitter for hand-built deflate streams.
+    struct BitWriter {
+        bytes: Vec<u8>,
+        acc: u32,
+        n: u32,
+    }
+
+    impl BitWriter {
+        fn new() -> Self {
+            BitWriter {
+                bytes: Vec::new(),
+                acc: 0,
+                n: 0,
+            }
+        }
+        fn bit(&mut self, b: u32) {
+            self.acc |= (b & 1) << self.n;
+            self.n += 1;
+            if self.n == 8 {
+                self.bytes.push(self.acc as u8);
+                self.acc = 0;
+                self.n = 0;
+            }
+        }
+        /// n bits, value LSB-first (raw field order)
+        fn bits(&mut self, v: u32, n: u32) {
+            for i in 0..n {
+                self.bit((v >> i) & 1);
+            }
+        }
+        /// a Huffman code: its bits go into the stream starting from the
+        /// code's most significant bit (RFC 1951 §3.1.1)
+        fn code(&mut self, code: u32, len: u32) {
+            for i in (0..len).rev() {
+                self.bit((code >> i) & 1);
+            }
+        }
+        fn finish(mut self) -> Vec<u8> {
+            if self.n > 0 {
+                self.bytes.push(self.acc as u8);
+            }
+            self.bytes
+        }
+    }
+
+    /// Fixed literal/length code for symbol s (RFC 1951 §3.2.6).
+    fn fixed_lit(s: u32) -> (u32, u32) {
+        match s {
+            0..=143 => (48 + s, 8),
+            144..=255 => (400 + s - 144, 9),
+            256..=279 => (s - 256, 7),
+            _ => (192 + s - 280, 8),
+        }
+    }
+
+    #[test]
+    fn fixed_huffman_literals_round_trip() {
+        let mut bw = BitWriter::new();
+        bw.bit(1); // final
+        bw.bits(1, 2); // fixed Huffman
+        for &c in b"ABC" {
+            let (code, len) = fixed_lit(c as u32);
+            bw.code(code, len);
+        }
+        let (code, len) = fixed_lit(256); // end of block
+        bw.code(code, len);
+        let out = inflate(&bw.finish(), 3).expect("fixed inflate");
+        assert_eq!(&out, b"ABC");
+    }
+
+    #[test]
+    fn adversarial_streams_error_not_panic() {
+        // reserved block type 3
+        let mut bw = BitWriter::new();
+        bw.bit(1);
+        bw.bits(0b11, 2);
+        bw.bits(0, 5); // padding
+        let e = inflate(&bw.finish(), 0).unwrap_err();
+        assert!(e.contains("reserved"), "unexpected error: {e}");
+
+        // truncated mid-block: literal emitted, no end-of-block
+        let mut bw = BitWriter::new();
+        bw.bit(1);
+        bw.bits(1, 2);
+        let (code, len) = fixed_lit(b'A' as u32);
+        bw.code(code, len);
+        let e = inflate(&bw.finish(), 1).unwrap_err();
+        assert!(e.contains("truncated"), "unexpected error: {e}");
+
+        // length symbol before any output: distance 1 > out.len() == 0
+        let mut bw = BitWriter::new();
+        bw.bit(1);
+        bw.bits(1, 2);
+        let (code, len) = fixed_lit(257); // length 3, zero extra bits
+        bw.code(code, len);
+        bw.bits(0, LENGTH_EXTRA[0] as u32);
+        bw.code(0, 5); // distance symbol 0 → distance 1
+        bw.bits(0, DIST_EXTRA[0] as u32);
+        let e = inflate(&bw.finish(), 3).unwrap_err();
+        assert!(e.contains("distance before start"), "unexpected: {e}");
+    }
+
+    #[test]
+    fn huffman_rejects_out_of_range_lengths() {
+        // pub API hardening: a code length > 15 used to index counts[16]
+        // out of bounds and panic
+        let e = Huffman::new(&[0, 16, 0]).unwrap_err();
+        assert!(e.contains("exceeds 15"), "unexpected error: {e}");
+        assert!(Huffman::new(&[0, 15, 1, 1]).is_ok());
     }
 }

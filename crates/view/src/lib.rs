@@ -101,19 +101,72 @@ pub fn b64_decode(s: &str) -> Result<Vec<u8>, String> {
         }
     }
     let bytes: Vec<u8> = s.bytes().filter(|c| !c.is_ascii_whitespace() && *c != b'=').collect();
-    let mut out = Vec::with_capacity(bytes.len() / 4 * 3);
+    let mut out = Vec::with_capacity(bytes.len() / 4 * 3 + 3);
     for chunk in bytes.chunks(4) {
         let mut n = 0u32;
         for &c in chunk {
             n = (n << 6) | val(c)?;
         }
-        out.push((n >> 16) as u8);
-        if chunk.len() > 2 {
-            out.push((n >> 8) as u8);
-        }
-        if chunk.len() > 3 {
-            out.push(n as u8);
+        // The shifts must depend on the chunk length: a full chunk carries
+        // 24 bits in 3 bytes, but a 3-char tail carries 18 bits in 2 bytes
+        // and a 2-char tail 12 bits in 1 byte. Shifting every tail as if it
+        // were full-width corrupts the final 1-2 bytes of unpadded input.
+        match chunk.len() {
+            4 => {
+                out.push((n >> 16) as u8);
+                out.push((n >> 8) as u8);
+                out.push(n as u8);
+            }
+            3 => {
+                out.push((n >> 10) as u8);
+                out.push((n >> 2) as u8);
+            }
+            2 => out.push((n >> 4) as u8),
+            _ => return Err("base64: trailing single character".into()),
         }
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn b64_round_trips_every_tail_length() {
+        // the packed-bundle path encodes rasters and the viewers decode
+        // them; also cover unpadded input, which the decoder strips '=' from
+        for len in 0..17usize {
+            let data: Vec<u8> = (0..len).map(|i| (i * 37 + 11) as u8).collect();
+            let encoded = b64_encode(&data);
+            assert_eq!(
+                b64_decode(&encoded).expect("padded round trip"),
+                data,
+                "len {len} padded"
+            );
+            let unpadded: String = encoded.chars().filter(|c| *c != '=').collect();
+            assert_eq!(
+                b64_decode(&unpadded).expect("unpadded round trip"),
+                data,
+                "len {len} unpadded"
+            );
+        }
+    }
+
+    #[test]
+    fn b64_known_vectors_and_errors() {
+        // RFC 4648 appendix C vectors
+        assert_eq!(b64_decode("").unwrap(), Vec::<u8>::new());
+        assert_eq!(b64_decode("QQ").unwrap(), b"A");
+        assert_eq!(b64_decode("QUI").unwrap(), b"AB");
+        assert_eq!(b64_decode("QUJD").unwrap(), b"ABC");
+        assert_eq!(b64_decode("QUJD\nRA==").unwrap(), b"ABCD");
+        // whitespace inside the payload is tolerated (MCP transports wrap)
+        assert_eq!(b64_decode("QU JD").unwrap(), b"ABC");
+        // a lone trailing character carries 4 bits — not a byte: 4k+1
+        // unpadded lengths are malformed and must error
+        assert!(b64_decode("Q").is_err(), "single char must error");
+        assert!(b64_decode("QUIIU").is_err(), "5 chars = 4+1 tail must error");
+        assert!(b64_decode("Q!*bad").is_err());
+    }
 }

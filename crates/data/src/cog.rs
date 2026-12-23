@@ -376,7 +376,9 @@ fn assemble_window(
     if bps != 8 && bps != 16 && bps != 32 {
         return Err(format!("cog: {bps}-bit samples not supported"));
     }
-    let sfmt = tiff.u16_at(339, 0).unwrap_or(1) as u16; // 1 int, 2 uint, 3 float
+    // TIFF 6.0 tag 339 (SampleFormat): 1 = UINT, 2 = INT, 3 = IEEEFP.
+    // The spec default when the tag is absent is 1 (unsigned).
+    let sfmt = tiff.u16_at(339, 0).unwrap_or(1) as u16;
     if bps == 16 && sfmt == 3 {
         return Err("cog: 16-bit float samples not supported".into());
     }
@@ -597,7 +599,7 @@ fn assemble_window(
                     (8, _) => raw[soff] as f64,
                     (16, _) => {
                         let u = read_u16(&raw, soff, tiff.le);
-                        if sfmt == 1 {
+                        if sfmt == 2 {
                             u as i16 as f64
                         } else {
                             u as f64
@@ -613,7 +615,7 @@ fn assemble_window(
                                     f32::from_bits(u) as f64
                                 }
                             }
-                            1 => u as i32 as f64,
+                            2 => u as i32 as f64,
                             _ => u as f64,
                         }
                     }
@@ -994,6 +996,125 @@ mod tests {
         }
     }
 
+    /// Build a single-tile, uncompressed integer-sample COG (no predictor,
+    /// no GeoTIFF tags → the reader maps the whole raster) with an explicit
+    /// SampleFormat tag. `samples` are the raw little-endian sample bytes,
+    /// row-major.
+    fn build_synthetic_cog_int(
+        width: usize,
+        height: usize,
+        bps: u16,
+        sfmt: u16,
+        samples: &[u8],
+    ) -> Vec<u8> {
+        assert_eq!(samples.len(), width * height * (bps as usize / 8));
+        let n_tags = 11usize; // 256 257 258 259 262 277 322 323 324 325 339
+        let ifd_size = 2 + n_tags * 12 + 4;
+        let hdr = 8usize;
+        // single tile: count*esize == 4, so per the TIFF spec the offset
+        // and the byte count are stored inline in their IFD value fields
+        let tiles_start = hdr + ifd_size;
+        let count = (width * height * (bps as usize / 8)) as u32;
+        let mut file: Vec<u8> = Vec::new();
+        file.extend_from_slice(b"II");
+        file.extend_from_slice(&42u16.to_le_bytes());
+        file.extend_from_slice(&(hdr as u32).to_le_bytes());
+        file.extend_from_slice(&(n_tags as u16).to_le_bytes());
+        let mut entry = |tag: u16, typ: u16, cnt: u32, val: [u8; 4]| {
+            file.extend_from_slice(&tag.to_le_bytes());
+            file.extend_from_slice(&typ.to_le_bytes());
+            file.extend_from_slice(&cnt.to_le_bytes());
+            file.extend_from_slice(&val);
+        };
+        let short = |v: u16| [v as u8, (v >> 8) as u8, 0, 0];
+        entry(256, 3, 1, short(width as u16));
+        entry(257, 3, 1, short(height as u16));
+        entry(258, 3, 1, short(bps));
+        entry(259, 3, 1, short(1)); // uncompressed
+        entry(262, 3, 1, short(1));
+        entry(277, 3, 1, short(1));
+        entry(322, 3, 1, short(width as u16));
+        entry(323, 3, 1, short(height as u16));
+        entry(324, 4, 1, (tiles_start as u32).to_le_bytes());
+        entry(325, 4, 1, count.to_le_bytes());
+        entry(339, 3, 1, short(sfmt));
+        file.extend_from_slice(&0u32.to_le_bytes()); // no next IFD
+        assert_eq!(file.len(), tiles_start);
+        file.extend_from_slice(samples);
+        file
+    }
+
+    fn whole_raster_window(cog: &[u8]) -> RawWindow {
+        let data = std::sync::Arc::new(cog.to_vec());
+        let fetch = {
+            let d = data.clone();
+            move |s: u64, e: u64| -> Result<Vec<u8>, String> {
+                let end = (e as usize).min(d.len() - 1);
+                if s as usize > end {
+                    return Err("empty range".into());
+                }
+                Ok(d[s as usize..=end].to_vec())
+            }
+        };
+        read_raw_window_with(&fetch, 0.0, 0.0, 1.0, 1.0).expect("synthetic int COG window")
+    }
+
+    #[test]
+    fn sample_format_tag_339_follows_tiff_spec() {
+        // TIFF 6.0 tag 339: 1 = UINT, 2 = INT, 3 = IEEEFP. Regression test
+        // for the inverted interpretation that decoded explicit-unsigned
+        // 16-bit rasters as signed: every sample >= 32768 came back
+        // negative, corrupting the most common real-world case (16-bit
+        // reflectance/terrain rasters).
+        let (w, h) = (8, 4);
+
+        // 16-bit unsigned, explicit tag 339 = 1, spanning the sign boundary
+        let u16: Vec<u16> = (0..w * h)
+            .map(|i| [0u16, 1, 32767, 32768, 40000, 65534, 65535, 12345][i % 8])
+            .collect();
+        let bytes: Vec<u8> = u16.iter().flat_map(|v| v.to_le_bytes()).collect();
+        let rw = whole_raster_window(&build_synthetic_cog_int(w, h, 16, 1, &bytes));
+        for (i, got) in rw.values.iter().enumerate() {
+            assert_eq!(
+                *got,
+                Some(u16[i] as f64),
+                "u16 sample {i}: expected {}, got {got:?}",
+                u16[i]
+            );
+        }
+
+        // 16-bit signed, tag 339 = 2: the fix must not break the rarer
+        // signed case
+        let i16: Vec<i16> = (0..w * h)
+            .map(|i| [-32768i16, -2, -1, 0, 1, 1000, 32767, -12345][i % 8])
+            .collect();
+        let bytes: Vec<u8> = i16.iter().flat_map(|v| v.to_le_bytes()).collect();
+        let rw = whole_raster_window(&build_synthetic_cog_int(w, h, 16, 2, &bytes));
+        for (i, got) in rw.values.iter().enumerate() {
+            assert_eq!(*got, Some(i16[i] as f64), "i16 sample {i}");
+        }
+
+        // 32-bit unsigned at the 2^31 boundary
+        let u32: Vec<u32> = (0..w * h)
+            .map(|i| [0u32, 1, (1u32 << 31) - 1, 1u32 << 31, u32::MAX, 3_000_000_000][i % 6])
+            .collect();
+        let bytes: Vec<u8> = u32.iter().flat_map(|v| v.to_le_bytes()).collect();
+        let rw = whole_raster_window(&build_synthetic_cog_int(w, h, 32, 1, &bytes));
+        for (i, got) in rw.values.iter().enumerate() {
+            assert_eq!(*got, Some(u32[i] as f64), "u32 sample {i}");
+        }
+
+        // 32-bit signed
+        let i32: Vec<i32> = (0..w * h)
+            .map(|i| [i32::MIN, -1, 0, 1, i32::MAX, -2_000_000_000][i % 6])
+            .collect();
+        let bytes: Vec<u8> = i32.iter().flat_map(|v| v.to_le_bytes()).collect();
+        let rw = whole_raster_window(&build_synthetic_cog_int(w, h, 32, 2, &bytes));
+        for (i, got) in rw.values.iter().enumerate() {
+            assert_eq!(*got, Some(i32[i] as f64), "i32 sample {i}");
+        }
+    }
+
     // ------------------------------------------------------------------
     // Copernicus GLO-30 reference patch (libtiff ground truth)
     // ------------------------------------------------------------------
@@ -1026,6 +1147,7 @@ mod tests {
     );
 
     #[test]
+    #[ignore = "live network: fetches a Copernicus GLO-30 tile from AWS S3; run via `just test-net`"]
     fn glo30_fp_predictor_matches_reference() {
         const URL: &str = "https://copernicus-dem-30m.s3.amazonaws.com/Copernicus_DSM_COG_10_N37_00_E014_00_DEM/Copernicus_DSM_COG_10_N37_00_E014_00_DEM.tif";
         // Window chosen so the reader's pixel window lands exactly on the
