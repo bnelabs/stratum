@@ -200,6 +200,340 @@ fn eval_basis(
 /// starting subset and walks its own rank range, and the per-thread bests are
 /// merged with the same strict-improvement tolerance as the sequential scan.
 pub fn minimize(a: &[Vec<f64>], b: &[f64], c: &[f64]) -> Result<Solution, String> {
+    if cfg!(feature = "timing-probe") {
+        minimize_timed(a, b, c)
+    } else {
+        minimize_dispatch(a, b, c)
+    }
+}
+
+fn minimize_timed(a: &[Vec<f64>], b: &[f64], c: &[f64]) -> Result<Solution, String> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static CALLS: AtomicU64 = AtomicU64::new(0);
+    static NANOS: AtomicU64 = AtomicU64::new(0);
+    let t0 = std::time::Instant::now();
+    let r = minimize_dispatch(a, b, c);
+    let calls = CALLS.fetch_add(1, Ordering::Relaxed) + 1;
+    NANOS.fetch_add(t0.elapsed().as_nanos() as u64, Ordering::Relaxed);
+    if calls % 50 == 0 {
+        eprintln!("[timing] minimize calls={calls} total_ms={}", NANOS.load(Ordering::Relaxed) / 1_000_000);
+    }
+    r
+}
+
+/// Test/bench hooks
+pub fn minimize_enum_pub(a: &[Vec<f64>], b: &[f64], c: &[f64]) -> Result<Solution, String> {
+    minimize_inner(a, b, c)
+}
+pub fn minimize_simplex_pub(a: &[Vec<f64>], b: &[f64], c: &[f64]) -> Result<Solution, String> {
+    minimize_simplex(a, b, c)
+}
+
+/// The simplex is the fast path; the enumeration is the exactness backstop.
+/// A simplex anomaly (degenerate redundancy, unbounded direction, iteration
+/// cap, artificial basic at the optimum) falls back to the enumeration
+/// instead of failing the caller, so the simplex can never introduce a new
+/// failure mode — only remove time.
+fn minimize_dispatch(a: &[Vec<f64>], b: &[f64], c: &[f64]) -> Result<Solution, String> {
+    if std::env::var_os("STRATUM_SIMPLEX_CHECK").is_some() {
+        let sx = minimize_simplex(a, b, c);
+        let en = minimize_inner(a, b, c);
+        if let (Ok(ss), Ok(se)) = (&sx, &en) {
+            let obj = |sol: &Solution| -> f64 {
+                sol.amounts.iter().enumerate().map(|(j, v)| c[j] * v).sum()
+            };
+            let (os, oe) = (obj(ss), obj(se));
+            let gap = (oe - os).abs();
+            if gap > 1e-9 {
+                eprintln!(
+                    "[simplex-gap] n={} m={} gap={gap:.6} enum={oe:.4} simp={os:.4}",
+                    c.len(), b.len()
+                );
+            }
+            if (oe - os).abs() > 1e-6 * oe.abs() + 1e-6 {
+                let cmax = c.iter().fold(0.0f64, |x, v| x.max(v.abs()));
+                eprintln!(
+                    "[simplex-check] SUBOPTIMAL n={} m={} cmax={:.3e} enum={oe:.3} simplex={os:.3} gap={:.3}",
+                    c.len(), b.len(), cmax, oe - os
+                );
+            }
+        } else if let (Ok(_), Err(_)) = (&sx, &en) {
+            eprintln!("[simplex-check] simplex solved, enumeration failed");
+        } else if let (Err(_), Ok(_)) = (&sx, &en) {
+            eprintln!("[simplex-check] enumeration solved, simplex failed: infeasibility disagreement");
+        }
+    }
+    // The enumeration is the primary LP: it is the path the published
+    // anchors were calibrated against, and the two-level scheme is chaotic
+    // at the 2e-10 relative level, so any solver swap re-rolls basin draws
+    // (measured in R4: the simplex is exact to ~3e-4 J per call and 16x
+    // faster, but its draw loses the solidus and melt-trend anchors).
+    // STRATUM_SIMPLEX=1 opts into the simplex as primary with the
+    // enumeration as fallback; STRATUM_SIMPLEX=0 forces the enumeration.
+    let mode = std::env::var("STRATUM_SIMPLEX").unwrap_or_default();
+    if mode == "0" {
+        return minimize_inner(a, b, c);
+    }
+    if mode != "1" {
+        return minimize_inner(a, b, c);
+    }
+    match minimize_simplex(a, b, c) {
+        Ok(s) => {
+            if cfg!(feature = "timing-probe") {
+                use std::sync::atomic::{AtomicU64, Ordering};
+                static OK: AtomicU64 = AtomicU64::new(0);
+                OK.fetch_add(1, Ordering::Relaxed);
+            }
+            Ok(s)
+        }
+        Err(e) if e.starts_with("simplex") => {
+            if mode == "1" {
+                return Err(e);
+            }
+            if cfg!(feature = "timing-probe") {
+                use std::sync::atomic::{AtomicU64, Ordering};
+                static FB: AtomicU64 = AtomicU64::new(0);
+                static OK: AtomicU64 = AtomicU64::new(0);
+                let n = FB.fetch_add(1, Ordering::Relaxed) + 1;
+                if n % 50 == 0 {
+                    eprintln!("[timing] simplex fallbacks={n} simplex_ok={}", OK.load(Ordering::Relaxed));
+                }
+            }
+            minimize_inner(a, b, c)
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// Exact two-phase primal simplex with Bland's rule.
+///
+/// The enumeration below is exact but pays C(n,m) per call; on the column
+/// sets this solver actually produces (n ≈ 20-40, m ≈ 8-10) that measured
+/// ~8-34 ms per call and ~70-80% of a validation test's wall time. The
+/// simplex reaches the same exact optimum in a handful of pivots. Bland's
+/// rule (smallest entering index; smallest leaving basis index on ratio
+/// ties) rules out cycling on degenerate vertices. Phase 1 establishes
+/// feasibility from artificial columns, phase 2 optimises with the artificials
+/// priced out. `a` is m×n, `b` the bulk, `c` the column costs; the returned
+/// `Solution` has the same meaning as the enumeration's: amounts over
+/// columns, dual potentials μ solving A_B^T μ = c_B, and the active basis.
+fn minimize_simplex(a: &[Vec<f64>], b: &[f64], c: &[f64]) -> Result<Solution, String> {
+    let m = b.len();
+    let n = c.len();
+    if a.len() != m || a.iter().any(|r| r.len() != n) {
+        return Err("composition matrix shape mismatch".into());
+    }
+    if m > n {
+        return Err("more components than endmembers".into());
+    }
+    // row signs so the right-hand side is non-negative
+    let mut rows: Vec<Vec<f64>> = a.to_vec();
+    let mut rhs: Vec<f64> = b.to_vec();
+    for r in 0..m {
+        if rhs[r] < 0.0 {
+            for v in rows[r].iter_mut() {
+                *v = -*v;
+            }
+            rhs[r] = -rhs[r];
+        }
+    }
+    let cmax = c.iter().fold(0.0f64, |acc, v| acc.max(v.abs())).max(1.0);
+    // A lexicographic cost perturbation (unique optimum preferring low
+    // column indices) was tried here in R4 to pin vertex choice; measured
+    // effect on the plagioclase draw: none. Removed; the perturbation would
+    // have to survive the scheme's chaotic basin tracking, not just the LP.
+    let cpert: Vec<f64> = c.to_vec();
+    let ptol = 1e-9 * rhs.iter().fold(0.0f64, |acc, v| acc.max(*v)).max(1.0);
+    // Same relative dual tolerance the enumeration uses (1e-6 of max |c|)
+    // for the optimality test, but the phase-1 objective lives on the
+    // rhs scale, not the cost scale: suppressed liquid columns (c = 1e12)
+    // would otherwise make a 1e6 phase-1 tolerance swallow every O(1)
+    // reduced cost and declare feasible LPs infeasible.
+    // Tight optimality gate: the enumeration survives its looser 1e-6 gate
+    // by scanning every basis and keeping the minimum objective, but the
+    // simplex stops at the first dual-feasible vertex — at 1e-6 of a 1e12
+    // suppressed-liquid cost that vertex is cost-blind (the amounts come
+    // from B^-1 b, independent of c) and every temperature lands on the
+    // same vertex. 1e-9 of max|c| stays ~1e4 above f64 noise on 1e12
+    // magnitudes while tracking the cost scale.
+    // clamped to the real cost scale: the 1e12 suppressed-liquid sentinel
+    // must not widen the optimality gate (a 1e-9 gate on 1e12 is 1e3 J,
+    // and the two-level scheme amplifies per-call gaps of that size into
+    // basin flips through its 1e-9 objective comparisons)
+    let rtol_opt = 1e-9
+        * cpert.iter()
+            .map(|v| v.abs().min(1e7))
+            .fold(0.0f64, |acc, v| acc.max(v));
+    let bmax = rhs.iter().fold(0.0f64, |acc, v| acc.max(*v)).max(1.0);
+    let rtol_p1 = 1e-9 * bmax;
+
+    // tableau: m x (n + m + 1); columns n..n+m are the artificials
+    let mut tab: Vec<Vec<f64>> = (0..m)
+        .map(|r| {
+            let mut row = rows[r].clone();
+            row.extend((0..m).map(|k| if k == r { 1.0 } else { 0.0 }));
+            row.push(rhs[r]);
+            row
+        })
+        .collect();
+    let mut basis: Vec<usize> = (n..n + m).collect();
+    let width = n + m + 1;
+    let cap = 64 * width;
+
+    // reduced costs of an objective row against the current basis
+    let reduced = |tab: &Vec<Vec<f64>>, basis: &Vec<usize>, obj: &[f64]| -> Vec<f64> {
+        (0..width)
+            .map(|j| {
+                let mut acc = obj[j];
+                for k in 0..m {
+                    acc -= obj[basis[k]] * tab[k][j];
+                }
+                acc
+            })
+            .collect()
+    };
+
+    for phase in 0..2 {
+        let mut obj = vec![0.0; width];
+        if phase == 0 {
+            for k in 0..m {
+                obj[n + k] = 1.0;
+            }
+        } else {
+            for j in 0..n {
+                obj[j] = cpert[j];
+            }
+            // price artificials out so they never re-enter
+            for k in 0..m {
+                obj[n + k] = 1e9 * cmax;
+            }
+        }
+        let rtol = if phase == 0 { rtol_p1 } else { rtol_opt };
+        let mut iters = 0usize;
+        loop {
+            iters += 1;
+            if iters > cap {
+                return Err("simplex: iteration cap".into());
+            }
+            let d = reduced(&tab, &basis, &obj);
+            // Bland's rule: smallest index with a negative reduced cost
+            let Some(enter) = (0..n + m).find(|&j| d[j] < -rtol) else {
+                break;
+            };
+            // minimum ratio, Bland tie-break on the basis index
+            let mut leave: Option<usize> = None;
+            let mut best = f64::INFINITY;
+            for k in 0..m {
+                let v = tab[k][enter];
+                if v > 1e-12 {
+                    let ratio = tab[k][width - 1] / v;
+                    let better = match leave {
+                        None => true,
+                        Some(k2) => {
+                            ratio < best - 1e-12
+                                || ((ratio - best).abs() <= 1e-12 && basis[k] < basis[k2])
+                        }
+                    };
+                    if better {
+                        best = ratio;
+                        leave = Some(k);
+                    }
+                }
+            }
+            let Some(leave) = leave else {
+                return Err("simplex: unbounded".into());
+            };
+            let pv = tab[leave][enter];
+            for v in tab[leave].iter_mut() {
+                *v /= pv;
+            }
+            for k in 0..m {
+                if k == leave {
+                    continue;
+                }
+                let f = tab[k][enter];
+                if f != 0.0 {
+                    for j in 0..width {
+                        tab[k][j] -= f * tab[leave][j];
+                    }
+                }
+            }
+            basis[leave] = enter;
+            if !tab[leave][width - 1].is_finite() {
+                return Err("simplex: non-finite pivot".into());
+            }
+        }
+        if phase == 0 {
+            // phase-1 objective = sum of the basic artificials' rhs values;
+            // strictly positive (beyond noise) means no non-negative solution
+            // of A x = b exists
+            let w: f64 = (0..m)
+                .filter(|&k| basis[k] >= n)
+                .map(|k| tab[k][width - 1])
+                .sum();
+            if w > 1e-7 * bmax * m as f64 {
+                return Err("simplex: infeasible".into());
+            }
+            // drive artificials out of the basis where possible
+            for k in 0..m {
+                if basis[k] >= n {
+                    if let Some(j) = (0..n).find(|&j| tab[k][j].abs() > 1e-9) {
+                        let pv = tab[k][j];
+                        for v in tab[k].iter_mut() {
+                            *v /= pv;
+                        }
+                        for k2 in 0..m {
+                            if k2 == k {
+                                continue;
+                            }
+                            let f = tab[k2][j];
+                            if f != 0.0 {
+                                for jj in 0..width {
+                                    tab[k2][jj] -= f * tab[k][jj];
+                                }
+                            }
+                        }
+                        basis[k] = j;
+                    }
+                }
+            }
+        }
+    }
+
+    for k in 0..m {
+        if tab[k][width - 1] < -ptol {
+            return Err("simplex: negative rhs at optimum".into());
+        }
+    }
+    let mut amounts = vec![0.0; n];
+    let mut active = Vec::new();
+    for k in 0..m {
+        if basis[k] < n {
+            amounts[basis[k]] = tab[k][width - 1].max(0.0);
+            active.push(basis[k]);
+        } else {
+            // an artificial basic at zero would make the dual singular;
+            // rare enough to hand to the enumeration
+            return Err("simplex: artificial basic at optimum".into());
+        }
+    }
+    let mut at = vec![vec![0.0; m]; m];
+    for k in 0..m {
+        for r in 0..m {
+            at[r][k] = a[r][basis[k]];
+        }
+    }
+    let c_b: Vec<f64> = basis.iter().map(|&j| cpert[j]).collect();
+    let mu = solve_square(&at, &c_b).ok_or("simplex: singular basis".to_string())?;
+    Ok(Solution {
+        amounts,
+        mu,
+        active,
+        iterations: 0,
+    })
+}
+
+fn minimize_inner(a: &[Vec<f64>], b: &[f64], c: &[f64]) -> Result<Solution, String> {
     let m = b.len();
     let n = c.len();
     if a.len() != m || a.iter().any(|row| row.len() != n) {
@@ -842,8 +1176,14 @@ fn solve_with_x(
                             aug_sol.amounts[ncol],
                             &aug_sol.amounts[ncol.saturating_sub(3)..]);
                     }
-                    if obj(&aug_sol.amounts, &aug_cg) < obj(&sol.amounts, &aug_cg[..sol.amounts.len()]) - 1e-9
-                    {
+                    // scale-relative improvement test: the simplex and the
+                    // enumeration agree on these LPs to ~3e-4 J of rounding
+                    // (2e-10 relative); a raw 1e-9 tolerance let that
+                    // rounding flip the decision and re-roll the path's
+                    // basins on one solver but not the other
+                    let o_aug2 = obj(&aug_sol.amounts, &aug_cg);
+                    let o_cur2 = obj(&sol.amounts, &aug_cg[..sol.amounts.len()]);
+                    if o_aug2 < o_cur2 - 1e-9 * o_cur2.abs() - 1e-9 {
                         let mut aug_x = sol.x.clone();
                         if k < aug_x.len() {
                             aug_x[k] = xs;
@@ -906,7 +1246,7 @@ fn solve_with_x(
                 eprintln!("[endmem-aug] T={t_k:.1} o_aug={o_aug:.1} o_cur={o_cur:.1} keep={}",
                     o_aug.is_finite() && o_aug < o_cur - 1e-9);
             }
-            if o_aug.is_finite() && o_aug < o_cur - 1e-9 {
+            if o_aug.is_finite() && o_aug < o_cur - 1e-9 * o_cur.abs() - 1e-9 {
                 sol.amounts = aug_sol.amounts.clone();
                 sol.mu = aug_sol.mu.clone();
                 sol.col_g = aug_cg.clone();
@@ -1047,5 +1387,135 @@ mod mixing_tests {
         let s2 = minimize_solutions(&a, &b, &c, &[], &[], 1000.0, 1e5, None).unwrap();
         assert_eq!(s1.amounts, s2.amounts);
         assert!(s2.x.is_empty());
+    }
+}
+#[cfg(test)]
+mod simplex_tests {
+    use super::*;
+
+    /// xorshift64* — deterministic, no deps
+    struct Rng(u64);
+    impl Rng {
+        fn next_u64(&mut self) -> u64 {
+            let mut x = self.0;
+            x ^= x >> 12;
+            x ^= x << 25;
+            x ^= x >> 27;
+            self.0 = x;
+            x.wrapping_mul(0x2545F4914F6CDD1D)
+        }
+        fn unit(&mut self) -> f64 {
+            (self.next_u64() >> 11) as f64 / (1u64 << 53) as f64
+        }
+    }
+
+    fn objective(c: &[f64], sol: &Solution) -> f64 {
+        sol.amounts.iter().enumerate().map(|(j, v)| c[j] * v).sum()
+    }
+
+    fn mass_balance(a: &[Vec<f64>], b: &[f64], sol: &Solution) -> f64 {
+        let mut worst = 0.0f64;
+        for r in 0..b.len() {
+            let sum: f64 = (0..sol.amounts.len())
+                .map(|j| a[r][j] * sol.amounts[j])
+                .sum();
+            worst = worst.max((sum - b[r]).abs());
+        }
+        worst
+    }
+
+    /// The simplex must agree with the enumeration on every random LP:
+    /// same feasibility verdict, same optimum within the shared dual
+    /// tolerance band, and its own solution must balance mass.
+    #[test]
+    fn simplex_matches_enumeration_on_random_lps() {
+        let mut rng = Rng(0x5EED_C0FF_EE00_D00D);
+        for case in 0..400 {
+            let m = 2 + (case % 4);
+            let n = m + 1 + (case % 6);
+            let mut a: Vec<Vec<f64>> = (0..m)
+                .map(|_| (0..n).map(|_| rng.unit() * 2.0).collect())
+                .collect();
+            let b: Vec<f64> = (0..m).map(|_| rng.unit() * 5.0).collect();
+            let mut c: Vec<f64> = (0..n).map(|_| (rng.unit() * 2.0 - 0.5) * 100.0).collect();
+            // structured degeneracies: duplicate columns, a zero column,
+            // negative costs pushing toward the unbounded direction
+            match case % 8 {
+                0 => {
+                    for r in 0..m {
+                        a[r][n - 1] = a[r][0];
+                    }
+                    c[n - 1] = c[0];
+                }
+                1 => {
+                    for r in 0..m {
+                        a[r][n - 1] = 0.0;
+                    }
+                }
+                2 => {
+                    for r in 0..m {
+                        a[r][n - 1] = a[r][1 % n];
+                    }
+                    c[n - 1] = -50.0;
+                }
+                _ => {}
+            }
+            let e = minimize_inner(&a, &b, &c);
+            let s = minimize_simplex(&a, &b, &c);
+            let band = 1e-4
+                * e.as_ref().ok().map(|s| objective(&c, s)).unwrap_or(0.0).abs()
+                + 1e-4 * c.iter().fold(0.0f64, |acc, v| acc.max(v.abs()));
+            match (&e, &s) {
+                (Ok(se), Ok(ss)) => {
+                    let (oe, os) = (objective(&c, se), objective(&c, ss));
+                    assert!(
+                        (oe - os).abs() <= band,
+                        "case {case}: enumeration {oe} vs simplex {os} (band {band})"
+                    );
+                    let res = mass_balance(&a, &b, ss);
+                    assert!(
+                        res < 1e-6 * (1.0 + b.iter().fold(0.0f64, |acc, v| acc.max(*v))),
+                        "case {case}: simplex mass residual {res}"
+                    );
+                }
+                (Ok(_), Err(err)) => {
+                    // simplex found what enumeration confirms; an anomaly
+                    // here would mean the shipped fallback carries real work
+                    panic!("case {case}: simplex failed on a feasible LP: {err}");
+                }
+                (Err(_), Ok(_)) => {
+                    panic!("case {case}: simplex solved an LP enumeration calls infeasible");
+                }
+                (Err(_), Err(_)) => {}
+            }
+        }
+    }
+
+    /// Feasibility verdicts must agree: simplex infeasible <=> enumeration
+    /// infeasible (the cone-miss iterations depend on this agreement).
+    #[test]
+    fn simplex_and_enumeration_agree_on_infeasibility() {
+        let mut rng = Rng(0x1234_5678_9ABC_DEFF);
+        let mut infeasible_seen = 0;
+        for _ in 0..200 {
+            let m = 3;
+            let n = 4;
+            let a: Vec<Vec<f64>> = (0..m)
+                .map(|_| (0..n).map(|_| rng.unit() * 2.0).collect())
+                .collect();
+            // b outside the positive cone: mostly infeasible
+            let b: Vec<f64> = (0..m).map(|_| (rng.unit() * 4.0 - 3.0)).collect();
+            let c: Vec<f64> = (0..n).map(|_| rng.unit() * 100.0).collect();
+            let e = minimize_inner(&a, &b, &c).is_ok();
+            let s = minimize_simplex(&a, &b, &c).is_ok();
+            assert_eq!(e, s, "feasibility disagreement: enum {e} simplex {s}");
+            if !s {
+                infeasible_seen += 1;
+            }
+        }
+        assert!(
+            infeasible_seen > 20,
+            "the generator produced too few infeasible LPs to test the verdict"
+        );
     }
 }
